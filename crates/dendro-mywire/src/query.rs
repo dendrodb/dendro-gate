@@ -1,8 +1,8 @@
 //! 命令分发与结果集编码 — SPEC 06 §3「命令 / COM_QUERY / 预编译语句」。
 //!
 //! 命令矩阵：COM_QUIT / COM_INIT_DB / COM_QUERY / COM_FIELD_LIST / COM_STATISTICS /
-//! COM_PING；预编译语句 COM_STMT_PREPARE / EXECUTE / CLOSE / RESET
-//! （SEND_LONG_DATA 显式 1235）；其余未知命令 → ERR 1047 "08S01"。
+//! COM_PING；预编译语句 COM_STMT_PREPARE / EXECUTE / CLOSE / RESET /
+//! SEND_LONG_DATA；其余未知命令 → ERR 1047 "08S01"。
 //!
 //! COM_QUERY：整段 SQL 交给 `sess.exec()`（多语句切分在引擎内，SPEC 10 §6；
 //! CLIENT_MULTI_STATEMENTS 下客户端也是逐条发 COM_QUERY）。多个 Output 时
@@ -19,7 +19,7 @@ use crate::codec::{
 };
 use crate::column_def::column_def_bytes;
 use crate::prepared::{
-    encode_binary_rows, read_execute_params, ParamError, PreparedStmt, PreparedTable,
+    encode_binary_rows, read_execute_params, LongDataError, ParamError, PreparedStmt, PreparedTable,
 };
 use crate::MyConfig;
 use dendro_sql::wire::WireSession;
@@ -49,6 +49,8 @@ const NULL_CELL: u8 = 0xFB;
 const ER_UNKNOWN_STMT_HANDLER: u16 = 1243;
 /// ERR 1235 (ER_NOT_SUPPORTED_YET)
 const ER_NOT_SUPPORTED_YET: u16 = 1235;
+/// ERR 1210 (ER_WRONG_ARGUMENTS)：SEND_LONG_DATA 的 param_id 越界
+const ER_WRONG_ARGUMENTS: u16 = 1210;
 /// ERR 1064 (ER_PARSE_ERROR)：协议层参数包畸形时复用
 const ER_PARSE_ERROR: u16 = 1064;
 
@@ -98,14 +100,7 @@ pub fn dispatch<T: Read + Write>(
             }
         }
         COM_STMT_RESET => stmt_reset(io, sess, body, stmts)?,
-        COM_STMT_SEND_LONG_DATA => {
-            // 基线不实现长期参数缓冲：显式拒绝，避免参数流与 EXECUTE 错位
-            io.write_packet(&err_packet(
-                ER_NOT_SUPPORTED_YET,
-                "42000",
-                "COM_STMT_SEND_LONG_DATA is not supported; send the value in COM_STMT_EXECUTE",
-            ))?;
-        }
+        COM_STMT_SEND_LONG_DATA => stmt_send_long_data(io, body, stmts)?,
         _ => {
             io.write_packet(&err_packet(1047, "08S01", "unknown command"))?;
         }
@@ -232,6 +227,8 @@ fn stmt_prepare<T: Read + Write>(
 
 /// COM_STMT_EXECUTE：
 /// `stmt_id(4) | flags(1) | iteration_count(4) | [null_bitmap | new_bound | types | values]`。
+/// 经 COM_STMT_SEND_LONG_DATA 送过长数据的参数仍占 bitmap/type 槽位，
+/// 但 values 区不含它的字节（规则见 [`read_execute_params`]）。
 /// 每次执行只调用一次 `sess.exec_prepared`。
 fn stmt_execute<T: Read + Write>(
     io: &mut WireIo<T>,
@@ -271,7 +268,55 @@ fn stmt_execute<T: Read + Write>(
     Ok(())
 }
 
-/// COM_STMT_RESET：保留语句，清绑定类型，回 OK。
+/// COM_STMT_SEND_LONG_DATA：`stmt_id(4) | param_id(2) | data`。
+/// 把 data 追加到该参数的长数据缓冲；重复发送按包序拼接。成功时
+/// **不回任何包**（协议规定：客户端不读响应），错误见下。
+///
+/// - 未知 stmt_id → ERR 1243 "HY000"（本项目 wire 契约要求；见下方差异说明）
+/// - param_id 超出 PREPARE 参数个数 → ERR 1210 "HY000"
+/// - 包不足 6 字节 → ERR 1064 "42000"
+///
+/// 与 MySQL 服务端的已知差异（有意）：MySQL 对 SEND_LONG_DATA 的未知
+/// stmt_id 走 `silent_error`（不发包），param_id 越界只把语句标记为错误、
+/// 推迟到下一次 EXECUTE 才报 1210——因为该命令没有应答位，提前发 ERR 会
+/// 与后续命令的响应错位。本实现按项目契约在命令处直接回 ERR；调用方
+/// （驱动）不应在 SEND_LONG_DATA 后读到任何包，未知 id/越界属于调用方错误。
+fn stmt_send_long_data<T: Read + Write>(
+    io: &mut WireIo<T>,
+    body: &[u8],
+    stmts: &mut PreparedTable,
+) -> io::Result<()> {
+    let mut r = Reader::new(body);
+    let Ok(stmt_id) = r.u32_le() else {
+        return malformed_long_data(io);
+    };
+    let Ok(param_id) = r.u16_le() else {
+        return malformed_long_data(io);
+    };
+    // 6 字节定长头之后全部是 data 段（长度上限由 max_allowed_packet 读侧保证）
+    let data = r.rest();
+    let Some(stmt) = stmts.get_mut(stmt_id) else {
+        return unknown_stmt(io, stmt_id, "mysqld_stmt_send_long_data");
+    };
+    match stmt.append_long_data(param_id, data) {
+        Ok(()) => Ok(()),
+        Err(LongDataError::ParamOutOfRange) => io.write_packet(&err_packet(
+            ER_WRONG_ARGUMENTS,
+            "HY000",
+            "Incorrect arguments to mysqld_stmt_send_long_data",
+        )),
+    }
+}
+
+fn malformed_long_data<T: Read + Write>(io: &mut WireIo<T>) -> io::Result<()> {
+    io.write_packet(&err_packet(
+        ER_PARSE_ERROR,
+        "42000",
+        "malformed COM_STMT_SEND_LONG_DATA payload",
+    ))
+}
+
+/// COM_STMT_RESET：保留语句，清绑定类型与长数据缓冲，回 OK。
 fn stmt_reset<T: Read + Write>(
     io: &mut WireIo<T>,
     sess: &mut dyn WireSession,

@@ -40,8 +40,10 @@
   - 方向：统一能力表与兼容矩阵；错误码/类型映射单一事实源。
   - 进展（2026-12-12）：PG/MySQL 各有 wire e2e 基线；MySQL 服务端预编译
     语句基线已落地（PREPARE/EXECUTE/CLOSE/RESET + 核心类型 binary 参数/结果，
-    见 TODO SQ17），MySQL 可选 TLS 已落地（见 TODO SQ19）；但 long data、
-    游标 FETCH、DECIMAL 语义、unsigned 全宽度与驱动级冒烟仍未完成。
+    见 TODO SQ17），COM_STMT_SEND_LONG_DATA 长数据参数已落地（见 TODO SQ20），
+    MySQL 可选 TLS 已落地（见 TODO SQ19）；但游标 FETCH（COM_STMT_FETCH）、
+    DECIMAL 语义、unsigned 全宽度、长数据类型的扩展覆盖（TINY/MEDIUM/
+    LONG_BLOB、GEOMETRY/JSON）与驱动级冒烟仍未完成。
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**

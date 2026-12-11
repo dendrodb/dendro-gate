@@ -134,6 +134,12 @@ impl<'a> Reader<'a> {
         self.take(n).map(|_| ())
     }
 
+    /// 剩余未读字节（不消费）。用于「读到固定头之后，其余全是 payload」的包
+    /// （如 COM_STMT_SEND_LONG_DATA 的 data 段）。
+    pub fn rest(&self) -> &'a [u8] {
+        &self.buf[self.pos..]
+    }
+
     /// NUL 结尾字符串（不含 NUL 本身）
     pub fn nul_terminated(&mut self) -> Result<&'a [u8], Truncated> {
         let rest = self.buf.get(self.pos..).ok_or(Truncated)?;

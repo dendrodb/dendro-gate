@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 
 use dendro_mywire::codec::{Reader, WireIo};
-use dendro_mywire::column_def::{MYSQL_TYPE_LONG, MYSQL_TYPE_VAR_STRING};
+use dendro_mywire::column_def::{MYSQL_TYPE_BLOB, MYSQL_TYPE_LONG, MYSQL_TYPE_VAR_STRING};
 use dendro_mywire::prepared::PreparedTable;
 use dendro_mywire::query;
 use dendro_mywire::MyConfig;
@@ -18,10 +18,11 @@ use dendro_sql::wire::{
 
 const COM_STMT_PREPARE: u8 = 0x16;
 const COM_STMT_EXECUTE: u8 = 0x17;
+const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
 const COM_STMT_CLOSE: u8 = 0x19;
 const COM_STMT_RESET: u8 = 0x1a;
 
-/// 按 SQL 前缀给 SELECT / INSERT 两套元数据与执行结果。
+/// 按 SQL 前缀给 SELECT / INSERT / UPDATE 三套元数据与执行结果。
 #[derive(Default)]
 struct Mock {
     sql_of: HashMap<String, String>,
@@ -29,11 +30,19 @@ struct Mock {
 }
 
 impl Mock {
-    fn is_insert(&self, name: &str) -> bool {
+    fn starts_with(&self, name: &str, kw: &str) -> bool {
         self.sql_of
             .get(name)
-            .map(|sql| sql.trim_start().to_ascii_uppercase().starts_with("INSERT"))
+            .map(|sql| sql.trim_start().to_ascii_uppercase().starts_with(kw))
             .unwrap_or(false)
+    }
+
+    fn is_insert(&self, name: &str) -> bool {
+        self.starts_with(name, "INSERT")
+    }
+
+    fn is_update(&self, name: &str) -> bool {
+        self.starts_with(name, "UPDATE")
     }
 }
 
@@ -44,9 +53,15 @@ impl WireSession for Mock {
 
     fn prepare(&mut self, name: &str, sql: &str, _hint: &[ColType]) -> WireResult<PrepareMeta> {
         self.sql_of.insert(name.to_string(), sql.to_string());
-        if sql.trim_start().to_ascii_uppercase().starts_with("INSERT") {
+        if self.is_insert(name) {
             Ok(PrepareMeta {
                 param_types: vec![ColType::Utf8],
+                result_columns: Vec::new(),
+            })
+        } else if self.is_update(name) {
+            // 两个参数：一个字符串（走长数据）+ 一个整数（内联）
+            Ok(PrepareMeta {
+                param_types: vec![ColType::Utf8, ColType::Int32],
                 result_columns: Vec::new(),
             })
         } else {
@@ -65,6 +80,11 @@ impl WireSession for Mock {
         if self.is_insert(name) {
             Ok(Output::Command {
                 tag: "INSERT 0 1".into(),
+                affected: 1,
+            })
+        } else if self.is_update(name) {
+            Ok(Output::Command {
+                tag: "UPDATE 0 1".into(),
                 affected: 1,
             })
         } else {
@@ -155,6 +175,14 @@ fn exec_payload(
 fn close_payload(stmt_id: u32) -> Vec<u8> {
     let mut p = vec![COM_STMT_CLOSE];
     p.extend_from_slice(&stmt_id.to_le_bytes());
+    p
+}
+
+fn long_data_payload(stmt_id: u32, param_id: u16, data: &[u8]) -> Vec<u8> {
+    let mut p = vec![COM_STMT_SEND_LONG_DATA];
+    p.extend_from_slice(&stmt_id.to_le_bytes());
+    p.extend_from_slice(&param_id.to_le_bytes());
+    p.extend_from_slice(data);
     p
 }
 
@@ -363,10 +391,207 @@ fn command_output_maps_to_ok_packet() {
 }
 
 #[test]
-fn send_long_data_is_explicitly_unsupported() {
+fn send_long_data_chunks_are_assembled_by_execute() {
     let mut c = Conn::new();
     c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
-    let packets = c.cmd(&[0x18, 1, 0, 0, 0, 0, 0, b'x']);
+
+    // 分三包发送，逐包追加；成功时不回任何包
+    assert!(
+        c.cmd(&long_data_payload(1, 0, b"hello")).is_empty(),
+        "SEND_LONG_DATA sends no response"
+    );
+    assert!(c.cmd(&long_data_payload(1, 0, b" ")).is_empty());
+    assert!(c.cmd(&long_data_payload(1, 0, b"world")).is_empty());
+
+    // EXECUTE：bitmap/type 槽位照常，values 区没有该参数的字节
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0)],
+        &[],
+    ));
+    assert_eq!(
+        c.mock.last_params,
+        vec![SqlValue::Utf8("hello world".into())],
+        "chunks must be concatenated in packet order"
+    );
+    assert_eq!(packets.len(), 1, "OK packet only");
+    assert_eq!(packets[0][0], 0x00);
+
+    // new_params_bound_flag=0 也能配合长数据：类型复用上次绑定，值区仍省略
+    assert!(c.cmd(&long_data_payload(1, 0, b"again")).is_empty());
+    let packets = c.cmd(&exec_payload(1, &[0], 0, &[], &[]));
+    assert_eq!(c.mock.last_params, vec![SqlValue::Utf8("again".into())]);
+    assert_eq!(packets.len(), 1);
+}
+
+#[test]
+fn long_data_and_inline_param_share_the_value_section() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("UPDATE t SET a = ? WHERE b = ?"));
+    assert!(c.cmd(&long_data_payload(1, 0, b"long text")).is_empty());
+
+    // 参数 0 走长数据（值区省略），参数 1 内联 Int32=7。
+    // 若实现把参数 0 也当成内联，参数 1 的字节会被错位解析。
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0), (MYSQL_TYPE_LONG, 0)],
+        &7i32.to_le_bytes(),
+    ));
+    assert_eq!(
+        c.mock.last_params,
+        vec![SqlValue::Utf8("long text".into()), SqlValue::Int32(7)]
+    );
+    assert_eq!(packets.len(), 1, "OK packet only");
+    assert_eq!(packets[0][0], 0x00);
+}
+
+#[test]
+fn long_data_blob_param_decodes_to_bytes() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
+    assert!(c.cmd(&long_data_payload(1, 0, &[0x00, 0xFF])).is_empty());
+    assert!(c.cmd(&long_data_payload(1, 0, &[0x10])).is_empty());
+
+    let packets = c.cmd(&exec_payload(1, &[0], 1, &[(MYSQL_TYPE_BLOB, 0)], &[]));
+    assert_eq!(
+        c.mock.last_params,
+        vec![SqlValue::Bytes(vec![0x00, 0xFF, 0x10])]
+    );
+    assert_eq!(packets.len(), 1);
+}
+
+#[test]
+fn long_data_with_incompatible_type_is_1235_without_partial_results() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("SELECT n FROM t WHERE n = ?")); // Int32 参数
+    assert!(c.cmd(&long_data_payload(1, 0, b"42")).is_empty());
+
+    // 长数据 + 数值 wire 类型 → 1235，且 ERR 是唯一响应包（没有列定义/行）
+    let packets = c.cmd(&exec_payload(1, &[0], 1, &[(MYSQL_TYPE_LONG, 0)], &[]));
+    assert_eq!(packets.len(), 1, "ERR must be the only response packet");
     assert_eq!(err_code(&packets[0]), 1235);
     assert_eq!(err_state(&packets[0]), "42000");
+
+    // 缓冲已被本次 EXECUTE 消费：再执行一次不带值 → 1064（不会静默复用旧字节）
+    let packets = c.cmd(&exec_payload(1, &[0], 0, &[], &[]));
+    assert_eq!(err_code(&packets[0]), 1064);
+}
+
+#[test]
+fn execute_consumes_long_data_once() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
+    assert!(c.cmd(&long_data_payload(1, 0, b"abc")).is_empty());
+
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0)],
+        &[],
+    ));
+    assert_eq!(c.mock.last_params, vec![SqlValue::Utf8("abc".into())]);
+    assert_eq!(packets.len(), 1);
+
+    // MySQL 在 EXECUTE 后清空长数据：第二次不带值即为畸形参数包
+    let packets = c.cmd(&exec_payload(1, &[0], 0, &[], &[]));
+    assert_eq!(err_code(&packets[0]), 1064);
+}
+
+#[test]
+fn unknown_stmt_id_for_long_data_is_1243() {
+    let mut c = Conn::new();
+    let packets = c.cmd(&long_data_payload(99, 0, b"x"));
+    assert_eq!(packets.len(), 1);
+    assert_eq!(err_code(&packets[0]), 1243);
+    assert_eq!(err_state(&packets[0]), "HY000");
+}
+
+#[test]
+fn long_data_param_out_of_range_is_1210() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("INSERT INTO t VALUES (?)")); // 只有参数 0
+
+    let packets = c.cmd(&long_data_payload(1, 3, b"x"));
+    assert_eq!(packets.len(), 1);
+    assert_eq!(err_code(&packets[0]), 1210);
+    assert_eq!(err_state(&packets[0]), "HY000");
+
+    // 越界数据没有落进参数 0：随后内联执行取到的仍是包里的值
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0)],
+        &[3, b'a', b'b', b'c'],
+    ));
+    assert_eq!(c.mock.last_params, vec![SqlValue::Utf8("abc".into())]);
+    assert_eq!(packets.len(), 1);
+}
+
+#[test]
+fn reset_clears_long_data_buffers() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
+    assert!(c.cmd(&long_data_payload(1, 0, b"aaa")).is_empty());
+
+    let packets = c.cmd(&[COM_STMT_RESET, 1, 0, 0, 0]);
+    assert_eq!(packets.len(), 1);
+    assert_eq!(packets[0][0], 0x00, "OK packet");
+
+    // RESET 后缓冲已清：内联值生效（未被旧长数据顶替）
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0)],
+        &[3, b'b', b'b', b'b'],
+    ));
+    assert_eq!(c.mock.last_params, vec![SqlValue::Utf8("bbb".into())]);
+    assert_eq!(packets.len(), 1);
+}
+
+#[test]
+fn close_drops_long_data_with_the_statement() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
+    assert!(c.cmd(&long_data_payload(1, 0, b"x")).is_empty());
+
+    assert!(
+        c.cmd(&close_payload(1)).is_empty(),
+        "COM_STMT_CLOSE is silent"
+    );
+    // 语句连同长数据缓冲一起丢弃：后续命令都按未知 id 处理
+    let packets = c.cmd(&long_data_payload(1, 0, b"y"));
+    assert_eq!(err_code(&packets[0]), 1243);
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0)],
+        &[],
+    ));
+    assert_eq!(err_code(&packets[0]), 1243);
+}
+
+#[test]
+fn zero_length_long_data_chunk_marks_the_parameter() {
+    let mut c = Conn::new();
+    c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
+    // 空 chunk 也算「该参数有长数据」：EXECUTE 值区省略、值为空串
+    assert!(c.cmd(&long_data_payload(1, 0, b"")).is_empty());
+
+    let packets = c.cmd(&exec_payload(
+        1,
+        &[0],
+        1,
+        &[(MYSQL_TYPE_VAR_STRING, 0)],
+        &[],
+    ));
+    assert_eq!(c.mock.last_params, vec![SqlValue::Utf8(String::new())]);
+    assert_eq!(packets.len(), 1);
 }

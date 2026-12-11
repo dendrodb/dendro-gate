@@ -1,20 +1,23 @@
 //! 每连接预编译语句表 + MySQL binary protocol 参数解码 / 结果行编码
-//! （SPEC 06 §3「COM_STMT_PREPARE / COM_STMT_EXECUTE」）。
+//! （SPEC 06 §3「COM_STMT_PREPARE / COM_STMT_EXECUTE / COM_STMT_SEND_LONG_DATA」）。
 //!
 //! 范围（usable baseline）：
-//! - 状态：`stmt_id(u32)` → `{ name, param_types, result_columns, bound_types }`；
-//!   `bound_types` 记住上次 EXECUTE 传来的 MySQL 参数类型，供
+//! - 状态：`stmt_id(u32)` → `{ name, param_types, result_columns, bound_types,
+//!   long_data }`；`bound_types` 记住上次 EXECUTE 传来的 MySQL 参数类型，供
 //!   `new_params_bound_flag == 0` 的重复执行解析参数值（值本身每次 EXECUTE
 //!   都会重发，类型可省略——与 libmysql 的行为一致）。
 //! - 参数：TINY/SHORT/LONG/LONGLONG/FLOAT/DOUBLE/STRING(BLOB)/DATE(DATETIME/
 //!   TIMESTAMP) 解码为 [`SqlValue`]；NULL bitmap 优先。
+//! - 长数据（COM_STMT_SEND_LONG_DATA）：按语句、按参数累积字节；EXECUTE 时
+//!   该参数仍占 NULL bitmap / type 数组槽位，但 values 区**不含**它的字节，
+//!   值取自缓冲（规则与 MySQL 8.0 服务端一致，详见 [`read_execute_params`]）。
 //! - 结果行：上述核心 [`ColType`] 的 binary row 编码。
 //!
 //! 不支持：`MYSQL_TYPE_NEWDECIMAL`（DECIMAL 语义）、BIT/GEOMETRY/JSON 等
 //! 扩展类型 → 由调用方回 ERR 1235 "42000"（ER_NOT_SUPPORTED_YET），
-//! 绝不写半截行污染结果流。`COM_STMT_SEND_LONG_DATA` 同样显式 1235（见
-//! `query.rs`），因为长期参数缓冲需要与 EXECUTE 的参数跳过规则配套，
-//! 基线不做半成品实现。
+//! 绝不写半截行污染结果流。长数据只接受 STRING/VAR_STRING/BLOB 三种 wire
+//! 类型（MySQL 的 `is_param_long_data_type` 还含 TINY/MEDIUM/LONG_BLOB），
+//! 其余类型 → 同样的 1235，且在任何响应帧之前返回。
 
 use std::collections::HashMap;
 
@@ -46,6 +49,19 @@ pub struct PreparedStmt {
     pub result_columns: Vec<ColumnMeta>,
     /// 最近一次 EXECUTE 绑定的 wire 类型；`new_params_bound_flag == 0` 时复用。
     pub bound_types: Vec<BoundParam>,
+    /// `COM_STMT_SEND_LONG_DATA` 累积的参数字节：键 = 参数下标（0 起），
+    /// 值 = 逐包追加的全部字节（可以是空 Vec——空 chunk 也算「该参数有长数据」）。
+    /// 键存在 → 下次 EXECUTE 的 values 区跳过该参数的字节，值取自这里；
+    /// 键不存在 → 值照常在 EXECUTE 包内。EXECUTE（成败均然）/ RESET / CLOSE
+    /// 都会清空（MySQL `reset_stmt_parameters` 语义）。
+    long_data: HashMap<u16, Vec<u8>>,
+}
+
+/// `COM_STMT_SEND_LONG_DATA` 追加失败原因。
+#[derive(Debug, PartialEq, Eq)]
+pub enum LongDataError {
+    /// param_id 超出 PREPARE 声明的参数个数（→ ERR 1210 ER_WRONG_ARGUMENTS）。
+    ParamOutOfRange,
 }
 
 impl PreparedStmt {
@@ -55,12 +71,35 @@ impl PreparedStmt {
             param_types,
             result_columns,
             bound_types: Vec::new(),
+            long_data: HashMap::new(),
         }
     }
 
-    /// COM_STMT_RESET：保留语句，清空绑定类型（下次 EXECUTE 必须重新给类型）。
+    /// COM_STMT_SEND_LONG_DATA：把 data 追加到 param_id 的长数据缓冲。
+    /// 空 data 也会建立键（参数仍算「有长数据」，EXECUTE 时值为空串/空 blob）。
+    pub fn append_long_data(&mut self, param_id: u16, data: &[u8]) -> Result<(), LongDataError> {
+        if usize::from(param_id) >= self.param_types.len() {
+            return Err(LongDataError::ParamOutOfRange);
+        }
+        self.long_data
+            .entry(param_id)
+            .or_default()
+            .extend_from_slice(data);
+        Ok(())
+    }
+
+    /// 取出并清空长数据缓冲。EXECUTE 进入参数区时调用一次——MySQL 在每次
+    /// 执行后（无论成功还是参数错误）都 `reset_stmt_parameters`，这里同语义：
+    /// 缓冲只服务「下一次」EXECUTE，不跨执行复用。
+    pub fn take_long_data(&mut self) -> HashMap<u16, Vec<u8>> {
+        std::mem::take(&mut self.long_data)
+    }
+
+    /// COM_STMT_RESET：保留语句，清空绑定类型与长数据缓冲
+    /// （下次 EXECUTE 必须重新给类型；MySQL `mysqld_stmt_reset` 同语义）。
     pub fn reset(&mut self) {
         self.bound_types.clear();
+        self.long_data.clear();
     }
 }
 
@@ -125,11 +164,25 @@ pub enum ParamError {
 ///
 /// `n` 来自 PREPARE 时声明的参数个数。`new_params_bound_flag == 0` 时
 /// 复用 `stmt.bound_types`（第一次执行前必须为 1，否则报 unsupported）。
+///
+/// 长数据（COM_STMT_SEND_LONG_DATA）参数规则——对齐 MySQL 8.0 服务端
+/// （`protocol_classic.cc::parse_query_bind_params` + `sql_prepare.cc::
+/// insert_parameters`）：
+/// 1. NULL bitmap 长度恒为 `(n+7)/8`，type 数组恒为 `n` 对——长数据参数
+///    **照样占槽位**（bitmap 位通常为 0，类型正常下发）；
+/// 2. 长数据参数的**值区字节被省略**，解码时不从包里消费任何字节，值取自
+///    缓冲；因此它后面的参数值仍能正确对齐；
+/// 3. 缓冲在进入本函数时即被取出（无论解析成败，等价于 MySQL 执行后
+///    `reset_stmt_parameters`）；
+/// 4. 长数据优先于 NULL 位：MySQL `insert_parameters` 先判 `LONG_DATA_VALUE`
+///    再判 `null_bit`，两者同时出现时用长数据值（正常客户端不会同时发）。
 pub fn read_execute_params(
     r: &mut Reader<'_>,
     stmt: &mut PreparedStmt,
 ) -> Result<Vec<SqlValue>, ParamError> {
     let n = stmt.param_types.len();
+    // 先取走缓冲：本次 EXECUTE 用完后即清空，失败路径也不允许残留。
+    let long_data = stmt.take_long_data();
     if n == 0 {
         return Ok(Vec::new());
     }
@@ -155,14 +208,47 @@ pub fn read_execute_params(
 
     let mut out = Vec::with_capacity(n);
     for (i, bt) in stmt.bound_types.clone().into_iter().enumerate() {
+        let hint = stmt.param_types.get(i).copied();
+        if let Some(bytes) = long_data.get(&(i as u16)) {
+            // 长数据参数：bitmap/type 槽位已在上面消耗，值区没有它的字节。
+            out.push(decode_long_data(bytes, bt)?);
+            continue;
+        }
         let is_null = bitmap[i / 8] & (1 << (i % 8)) != 0;
         if is_null {
             out.push(SqlValue::Null);
             continue;
         }
-        out.push(decode_value(r, bt, stmt.param_types.get(i).copied())?);
+        out.push(decode_value(r, bt, hint)?);
     }
     Ok(out)
+}
+
+/// 长数据字节 → [`SqlValue`]：按 EXECUTE type 数组里的 wire 类型解释。
+///
+/// MySQL 只允许 blob/string 族（`TINY_BLOB..STRING`）作为长数据参数类型
+/// （`is_param_long_data_type`），因为长数据本质是一段字节流、由服务端按
+/// 参数类型转换。基线支持的三种：
+/// - `MYSQL_TYPE_STRING` / `MYSQL_TYPE_VAR_STRING` → `Utf8`（非法 UTF-8 用
+///   lossy，与内联值一致）；
+/// - `MYSQL_TYPE_BLOB` → `Bytes`。
+///
+/// 其余类型（数值/日期/DECIMAL/TINY_BLOB 等）视为「类型与字节不兼容」，
+/// 返回 [`ParamError::Unsupported`]（→ ERR 1235），调用方保证此时尚未写出
+/// 任何结果帧，不会产生半截结果流。
+fn decode_long_data(bytes: &[u8], bt: BoundParam) -> Result<SqlValue, ParamError> {
+    Ok(match bt.ty {
+        MYSQL_TYPE_STRING | MYSQL_TYPE_VAR_STRING => {
+            SqlValue::Utf8(String::from_utf8_lossy(bytes).into_owned())
+        }
+        MYSQL_TYPE_BLOB => SqlValue::Bytes(bytes.to_vec()),
+        other => {
+            return Err(ParamError::Unsupported(format!(
+                "COM_STMT_SEND_LONG_DATA requires a STRING/BLOB parameter type, \
+                 got wire type 0x{other:02x}"
+            )))
+        }
+    })
 }
 
 fn decode_value(
@@ -478,6 +564,106 @@ mod tests {
         let mut t = PreparedTable::new();
         t.insert(1, PreparedStmt::new("p".into(), param_types, columns));
         t
+    }
+
+    #[test]
+    fn long_data_appends_per_param_and_range_checks() {
+        let mut stmt = PreparedStmt::new("p".into(), vec![ColType::Utf8, ColType::Bytes], vec![]);
+        assert_eq!(stmt.append_long_data(0, b"ab"), Ok(()));
+        assert_eq!(stmt.append_long_data(0, b"cd"), Ok(()));
+        assert_eq!(stmt.append_long_data(1, b""), Ok(()));
+        assert_eq!(
+            stmt.append_long_data(2, b"x"),
+            Err(LongDataError::ParamOutOfRange)
+        );
+        assert_eq!(
+            stmt.long_data.get(&0).map(Vec::as_slice),
+            Some(&b"abcd"[..])
+        );
+        assert_eq!(
+            stmt.long_data.get(&1).map(Vec::as_slice),
+            Some(&b""[..]),
+            "空 chunk 也要建立键（参数算有长数据）"
+        );
+
+        let taken = stmt.take_long_data();
+        assert_eq!(taken.len(), 2);
+        assert!(stmt.long_data.is_empty(), "take 同时清空语句缓冲");
+    }
+
+    #[test]
+    fn reset_clears_bound_types_and_long_data() {
+        let mut stmt = PreparedStmt::new("p".into(), vec![ColType::Utf8], vec![]);
+        stmt.bound_types = vec![BoundParam {
+            ty: MYSQL_TYPE_VAR_STRING,
+            unsigned: false,
+        }];
+        stmt.append_long_data(0, b"x").unwrap();
+        stmt.reset();
+        assert!(stmt.bound_types.is_empty());
+        assert!(stmt.long_data.is_empty());
+    }
+
+    #[test]
+    fn execute_uses_long_data_and_omits_value_bytes() {
+        let mut t = table_with_stmt(vec![ColType::Utf8, ColType::Int32], vec![]);
+        let stmt = t.get_mut(1).unwrap();
+        stmt.append_long_data(0, b"hello ").unwrap();
+        stmt.append_long_data(0, b"world").unwrap();
+        // bitmap=0, new=1, types=[VAR_STRING, LONG]；values 区只有第二个参数
+        let mut buf = vec![0u8, 1, MYSQL_TYPE_VAR_STRING, 0, MYSQL_TYPE_LONG, 0];
+        buf.extend_from_slice(&42i32.to_le_bytes());
+        let mut r = Reader::new(&buf);
+        assert_eq!(
+            read_execute_params(&mut r, stmt),
+            Ok(vec![
+                SqlValue::Utf8("hello world".into()),
+                SqlValue::Int32(42)
+            ])
+        );
+        assert!(r.is_empty(), "长数据参数不消费 values 字节");
+        assert!(stmt.long_data.is_empty(), "EXECUTE 后缓冲清空");
+    }
+
+    #[test]
+    fn empty_long_data_chunk_yields_empty_value() {
+        let mut t = table_with_stmt(vec![ColType::Utf8], vec![]);
+        let stmt = t.get_mut(1).unwrap();
+        stmt.append_long_data(0, b"").unwrap();
+        let buf = [0u8, 1, MYSQL_TYPE_VAR_STRING, 0];
+        let mut r = Reader::new(&buf);
+        assert_eq!(
+            read_execute_params(&mut r, stmt),
+            Ok(vec![SqlValue::Utf8(String::new())])
+        );
+    }
+
+    #[test]
+    fn long_data_takes_precedence_over_null_bit() {
+        // MySQL insert_parameters 先判 LONG_DATA_VALUE 再判 null_bit
+        let mut t = table_with_stmt(vec![ColType::Bytes], vec![]);
+        let stmt = t.get_mut(1).unwrap();
+        stmt.append_long_data(0, &[0, 255]).unwrap();
+        let buf = [1u8, 1, MYSQL_TYPE_BLOB, 0]; // bitmap bit0=1，无值字节
+        let mut r = Reader::new(&buf);
+        assert_eq!(
+            read_execute_params(&mut r, stmt),
+            Ok(vec![SqlValue::Bytes(vec![0, 255])])
+        );
+    }
+
+    #[test]
+    fn long_data_with_numeric_type_is_unsupported_and_consumed() {
+        let mut t = table_with_stmt(vec![ColType::Int32], vec![]);
+        let stmt = t.get_mut(1).unwrap();
+        stmt.append_long_data(0, b"42").unwrap();
+        let buf = [0u8, 1, MYSQL_TYPE_LONG, 0]; // 无值字节
+        let mut r = Reader::new(&buf);
+        assert!(matches!(
+            read_execute_params(&mut r, stmt),
+            Err(ParamError::Unsupported(_))
+        ));
+        assert!(stmt.long_data.is_empty(), "失败路径同样消费缓冲");
     }
 
     #[test]

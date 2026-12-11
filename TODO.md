@@ -107,10 +107,12 @@
     STRING/BLOB/DATE/DATETIME/TIMESTAMP，NULL bitmap 优先），结果按 binary
     row（0x00 + NULL bitmap + 值）编码；不支持类型回 ERR 1235 "42000"，
     未知 stmt_id 回 ERR 1243 "HY000"。测试见
-    `crates/dendro-mywire/tests/prepared.rs`（8 例）。
-  - 已知缺口（**不宣称完整 MySQL 兼容**）：`COM_STMT_SEND_LONG_DATA` 显式
-    回 1235；游标（COM_STMT_FETCH）；DECIMAL/NEWDECIMAL 参数；unsigned
-    BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TLS（已由 SQ19 覆盖）。
+    `crates/dendro-mywire/tests/prepared.rs`（基线 8 例；长数据用例见 SQ20）。
+  - 已知缺口（**不宣称完整 MySQL 兼容**）：游标（COM_STMT_FETCH，EXECUTE
+    的 CURSOR_TYPE_READ_ONLY 仍被忽略）；DECIMAL/NEWDECIMAL 参数；unsigned
+    BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TINY/MEDIUM/LONG_BLOB、
+    GEOMETRY/JSON 长数据类型。（`COM_STMT_SEND_LONG_DATA` 已由 SQ20 补齐；
+    TLS 见 SQ19。）
   - 验收（剩余）：真实引擎 `WireSession` 下 JDBC/Connector 冒烟（依赖 SQ1）。
 
 - [x] **SQ18 wire fuzz 基线**
@@ -132,3 +134,33 @@
     mysql client / Connector/J / Go driver 的 `ssl-mode=REQUIRED` 冒烟未做；
     无客户端证书（mTLS）、SNI 多证书、证书热轮换（与 ARCH-TODO SA3 一致）。
   - 验收（剩余）：真实 MySQL 驱动 TLS 冒烟 + 证书轮换/多租户方案。
+
+- [x] **SQ20 MySQL COM_STMT_SEND_LONG_DATA（长数据参数）**
+  - 完成（2026-12-12）：`crates/dendro-mywire/src/prepared.rs` 给每条语句加
+    参数级长数据缓冲（`HashMap<param_id, Vec<u8>>`）；`query.rs` 处理
+    `COM_STMT_SEND_LONG_DATA`（0x18，`stmt_id(4)|param_id(2)|data`）：
+    逐包追加、成功**不回包**；未知 stmt_id → ERR 1243 "HY000"，param_id
+    越界 → ERR 1210 "HY000"，包不足 6 字节 → ERR 1064 "42000"。
+  - EXECUTE 规则（对照 MySQL 8.0 `protocol_classic.cc::
+    parse_query_bind_params` 与 `sql_prepare.cc::insert_parameters`）：
+    长数据参数**仍占 NULL bitmap 与 type 数组槽位**，只是 values 区省略其
+    字节；值从缓冲取（EXECUTE 的 wire 类型决定解释：STRING/VAR_STRING →
+    Utf8，BLOB → Bytes）。长数据优先于 NULL 位（`insert_parameters` 先判
+    `LONG_DATA_VALUE`）；进入 EXECUTE 参数解析即取出缓冲（对齐
+    `reset_stmt_parameters`，成败皆然），RESET/CLOSE 同样清空；同一条长
+    数据不会被第二次 EXECUTE 复用。长数据 + 非字符串类型 → ERR 1235
+    "42000"，且 ERR 是唯一响应包（无半截结果流）。
+  - 与 MySQL 服务端的已知差异（有意）：MySQL 对 SEND_LONG_DATA 的未知
+    stmt_id 走 `silent_error`（不发包）、param_id 越界推迟到 EXECUTE 才报
+    1210；本实现按项目 wire 契约在命令处直接回 ERR。
+  - 测试：`crates/dendro-mywire/tests/prepared.rs` 新增 10 例（分片拼接、
+    长数据 + 内联混合、BLOB、空 chunk、1235/1064、1243、1210、RESET/CLOSE
+    清空、执行后清空），`prepared.rs` 内 6 个单元测试（追加/范围检查/
+    take 清空/优先级/不兼容类型）。
+  - 已知缺口（**不宣称完整 MySQL 兼容**）：COM_STMT_FETCH/游标
+    （CURSOR_TYPE_READ_ONLY 仍未实现，EXECUTE flags 被忽略）；
+    TINY/MEDIUM/LONG_BLOB 长数据类型仍 1235（MySQL 接受这三种）；
+    GEOMETRY/JSON/BIT 等扩展类型仍不支持；长数据累积无
+    max_allowed_packet 上限（与 MySQL 服务端一致，连接级内存配额见
+    ARCH-TODO SA4）；DECIMAL/NEWDECIMAL 参数；unsigned BIGINT 超 i64；
+    驱动级冒烟依赖 SQ1。
