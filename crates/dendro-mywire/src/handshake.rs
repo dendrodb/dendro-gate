@@ -8,12 +8,16 @@
 //! server: 校验 native password → OK(seq 2) / ERR 1045 "28000"（并断开）
 //!         客户端插件名不一致 → AuthSwitchRequest 后收 20B token
 //! ```
+//!
+//! 可选 TLS（`MyConfig::tls`）：greeting 宣告 CLIENT_SSL，客户端可先发 32B
+//! SSLRequest(seq 1)；服务端**不发任何应答字节**，立即在同一流上升级 TLS，
+//! 随后在 TLS 通道内读 HandshakeResponse41(seq 2)。
 
 use crate::auth::{self, NATIVE};
 use crate::codec::{
     err_packet, ok_packet, Reader, Truncated, WireIo, AUTH_SWITCH_HEADER,
     CLIENT_PLUGIN_AUTH_LENENC_CLIENT_DATA, CLIENT_PROTOCOL_41, CLIENT_SECURE_CONNECTION,
-    SERVER_CAPABILITIES, SERVER_STATUS_AUTOCOMMIT, UTF8MB4_GENERAL_CI,
+    CLIENT_SSL, SERVER_CAPABILITIES, SERVER_STATUS_AUTOCOMMIT, UTF8MB4_GENERAL_CI,
 };
 use crate::MyConfig;
 use std::io::{self, Read, Write};
@@ -21,7 +25,7 @@ use std::io::{self, Read, Write};
 /// 握手响应解析失败原因
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandshakeError {
-    /// 32B 定长包 = SSLRequest（本端未宣告 CLIENT_SSL，v1 无 TLS）
+    /// 32B 定长包 = SSLRequest（是否升级由 `MyConfig::tls` 决定）
     SslRequest,
     /// 非 PROTOCOL_41 的老客户端
     OldClient,
@@ -98,10 +102,19 @@ pub fn parse_handshake_response(p: &[u8]) -> Result<HandshakeResponse41, Handsha
     })
 }
 
+/// 服务端在 greeting 中宣告的能力：配置 TLS 时附加 CLIENT_SSL。
+pub fn server_capabilities(cfg: &MyConfig) -> u32 {
+    if cfg.tls.is_some() {
+        SERVER_CAPABILITIES | CLIENT_SSL
+    } else {
+        SERVER_CAPABILITIES
+    }
+}
+
 /// Server Greeting v10（SPEC 06 §3：version "8.0.36-dendro"、20B scramble、
 /// charset utf8mb4_general_ci(45)、status AUTOCOMMIT(2)、mysql_native_password）
 pub fn greeting_packet(cfg: &MyConfig, conn_id: u32, scramble: &[u8; 20]) -> Vec<u8> {
-    let caps = SERVER_CAPABILITIES;
+    let caps = server_capabilities(cfg);
     let mut b = Vec::with_capacity(96);
     b.push(10); // protocol version
     b.extend_from_slice(cfg.server_version.as_bytes());
@@ -140,6 +153,47 @@ fn next_conn_id() -> u32 {
     CONN_ID.fetch_add(1, Ordering::Relaxed)
 }
 
+/// 解析 HandshakeResponse41。首包是 32B SSLRequest 时：配置了 TLS 就在同一流上
+/// 原位升级（无文本应答字节），随后在 TLS 通道内读 HandshakeResponse41；
+/// 未配置 TLS 保持 ERR 1043。返回 `None` = ERR 已写、连接应关闭。
+fn read_handshake_response<T: Read + Write>(
+    io: &mut WireIo<T>,
+    cfg: &MyConfig,
+    first: &[u8],
+) -> io::Result<Option<HandshakeResponse41>> {
+    match parse_handshake_response(first) {
+        Ok(hs) => Ok(Some(hs)),
+        Err(HandshakeError::SslRequest) => {
+            let Some(tls) = &cfg.tls else {
+                return reject(
+                    io,
+                    "TLS not supported by dendro: retry without ssl-mode=REQUIRED",
+                );
+            };
+            // MySQL：SSLRequest 之后立即开始 TLS，服务端不发任何应答字节。
+            io.upgrade_tls(tls.clone())?;
+            let Some(pkt) = io.read_packet(cfg.max_allowed_packet)? else {
+                return Ok(None);
+            };
+            match parse_handshake_response(&pkt.payload) {
+                Ok(hs) => Ok(Some(hs)),
+                Err(_) => reject(io, "malformed handshake response"),
+            }
+        }
+        Err(HandshakeError::OldClient) => reject(io, "old pre-4.1 clients not supported"),
+        Err(HandshakeError::Truncated) => reject(io, "malformed handshake response"),
+    }
+}
+
+fn reject<T: Read + Write>(
+    io: &mut WireIo<T>,
+    msg: &str,
+) -> io::Result<Option<HandshakeResponse41>> {
+    io.write_packet(&err_packet(1043, "08S01", msg))?;
+    io.flush()?;
+    Ok(None)
+}
+
 /// 完整握手 + 认证。返回 `false` = 认证失败/客户端提前离开（ERR 已写、连接应关闭）。
 pub fn handshake<T: Read + Write>(io: &mut WireIo<T>, cfg: &MyConfig) -> io::Result<bool> {
     let scramble = auth::new_scramble();
@@ -149,21 +203,8 @@ pub fn handshake<T: Read + Write>(io: &mut WireIo<T>, cfg: &MyConfig) -> io::Res
     let Some(pkt) = io.read_packet(cfg.max_allowed_packet)? else {
         return Ok(false);
     };
-    let hs = match parse_handshake_response(&pkt.payload) {
-        Ok(hs) => hs,
-        Err(e) => {
-            let (code, msg) = match e {
-                HandshakeError::SslRequest => (
-                    1043,
-                    "TLS not supported by dendro (v1): retry without ssl-mode=REQUIRED",
-                ),
-                HandshakeError::OldClient => (1043, "old pre-4.1 clients not supported"),
-                HandshakeError::Truncated => (1043, "malformed handshake response"),
-            };
-            io.write_packet(&err_packet(code, "08S01", msg))?;
-            io.flush()?;
-            return Ok(false);
-        }
+    let Some(hs) = read_handshake_response(io, cfg, &pkt.payload)? else {
+        return Ok(false);
     };
 
     // 认证 token：插件名不匹配（如客户端默认 caching_sha2_password）→ AuthSwitchRequest

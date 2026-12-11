@@ -10,3 +10,6 @@ publish = false
 dendro-sql = { path = "../.." }
 sha1 = "0.10"
 tracing = "0.1"
+# 可选 TLS 终止（SQ19）：ring 后端，显式关闭默认 feature 以避免引入 aws-lc-rs
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+rustls-pemfile = "2"

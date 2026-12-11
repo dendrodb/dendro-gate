@@ -75,6 +75,8 @@ name = "dendro-mywire"
 version = "0.1.0"
 dependencies = [
  "dendro-sql",
+ "rustls",
+ "rustls-pemfile",
  "sha1",
  "tracing",
 ]

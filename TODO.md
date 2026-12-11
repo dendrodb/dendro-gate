@@ -110,9 +110,25 @@
     `crates/dendro-mywire/tests/prepared.rs`（8 例）。
   - 已知缺口（**不宣称完整 MySQL 兼容**）：`COM_STMT_SEND_LONG_DATA` 显式
     回 1235；游标（COM_STMT_FETCH）；DECIMAL/NEWDECIMAL 参数；unsigned
-    BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TLS（SQ2）。
+    BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TLS（已由 SQ19 覆盖）。
   - 验收（剩余）：真实引擎 `WireSession` 下 JDBC/Connector 冒烟（依赖 SQ1）。
 
 - [x] **SQ18 wire fuzz 基线**
   - 完成（2026-12-12）：PG `fuzz_decoders`（随机/变异 startup、消息）与 MySQL
     `fuzz_codec`（Reader/lenenc/handshake/read_packet）各 2000–3000 例，断言不 panic。
+
+- [x] **SQ19 MySQL wire 可选 TLS（rustls/ring）**
+  - 完成（2026-12-12）：`MyConfig.tls: Option<Arc<rustls::ServerConfig>>`（默认 None）；
+    配置后 greeting 宣告 `CLIENT_SSL`，客户端 32B SSLRequest 后**无文本应答字节**
+    （MySQL 语义），`WireIo::upgrade_tls` 在同一流上原位升级为 rustls 服务端，
+    随后 HandshakeResponse41/认证/命令循环均走 TLS；未配置时保持 ERR 1043。
+    `dendro_mywire::tls::server_config_from_pem{,_files}` 从 PEM 构建配置；
+    底层流用 `Inner<T>`（明文/TLS）枚举原位切换，`handle_connection<T: Read+Write>`
+    签名与 `TcpStream` 调用方不变（不要求 `T: Send + 'static`）。
+    测试见 `crates/dendro-mywire/tests/tls.rs`（trust / native password over TLS +
+    COM_QUERY 取回一行；明文 greeting 不含 CLIENT_SSL；无 TLS 时 SSLRequest 仍
+    ERR 1043；握手垃圾字节失败不 panic）。
+  - 已知缺口（**不宣称客户端兼容**）：只验证了 rustls 客户端 over UnixStream；
+    mysql client / Connector/J / Go driver 的 `ssl-mode=REQUIRED` 冒烟未做；
+    无客户端证书（mTLS）、SNI 多证书、证书热轮换（与 ARCH-TODO SA3 一致）。
+  - 验收（剩余）：真实 MySQL 驱动 TLS 冒烟 + 证书轮换/多租户方案。

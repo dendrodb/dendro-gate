@@ -14,7 +14,11 @@
 //!
 //! 预编译语句基线：PREPARE/EXECUTE/CLOSE/RESET + 核心类型 binary 参数/结果；
 //! 尚未覆盖 COM_STMT_SEND_LONG_DATA（显式 1235）、游标 FETCH、unsigned
-//! 宽度全语义（u64 超 i64 报 1235）、DECIMAL 参数、TLS（见 TODO SQ17）。
+//! 宽度全语义（u64 超 i64 报 1235）、DECIMAL 参数。
+//!
+//! TLS（可选）：配置 [`MyConfig::tls`] 时 greeting 宣告 CLIENT_SSL，客户端发
+//! 32B SSLRequest 后在同一流上原位升级 rustls（无文本应答字节），随后
+//! HandshakeResponse41 与命令循环走 TLS；未配置时保持 ERR 1043 行为。
 
 pub mod auth;
 pub mod codec;
@@ -22,6 +26,10 @@ pub mod column_def;
 pub mod handshake;
 pub mod prepared;
 pub mod query;
+pub mod tls;
+
+// 上层需要在 `MyConfig::tls` 里构造 `rustls::ServerConfig`，重导出避免版本漂移
+pub use rustls;
 
 use dendro_sql::wire::{ConnSession, WireSession};
 use std::io::{self, Read, Write};
@@ -40,6 +48,9 @@ pub struct MyConfig {
     /// 连接数守卫（S-3）：超限回 ERR 1040 "08004" 后断开；None = 不限。
     /// 由服务器装配提供（PG/MySQL 共享同一计数器）
     pub conn_guard: Option<std::sync::Arc<dendro_sql::wire::ConnGuard>>,
+    /// Some → greeting 宣告 CLIENT_SSL，SSLRequest 后原位升级 TLS（rustls 服务端）；
+    /// None → 不宣告 CLIENT_SSL，SSLRequest 回 ERR 1043（兼容旧行为）
+    pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl Default for MyConfig {
@@ -49,6 +60,7 @@ impl Default for MyConfig {
             server_version: "8.0.36-dendro".to_string(),
             max_allowed_packet: codec::DEFAULT_MAX_ALLOWED_PACKET,
             conn_guard: None,
+            tls: None,
         }
     }
 }
@@ -58,6 +70,8 @@ pub type SessionFactory = Arc<dyn Fn() -> Box<dyn WireSession> + Send + Sync>;
 
 /// 核心入口：驱动一条连接的完整生命周期（握手 → 命令循环 → 关闭）。
 /// 与具体传输解耦，单测可用 `UnixStream::pair` 注入两端。
+/// TLS 是否启用由 `cfg.tls` 决定：SSLRequest 后在同一个流上原位升级，
+/// 调用方持有的 `T` 类型与签名不变。
 pub fn handle_connection<T: Read + Write>(
     stream: T,
     mut sess: Box<dyn WireSession>,

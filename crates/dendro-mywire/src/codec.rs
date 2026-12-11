@@ -11,6 +11,7 @@
 //! 写侧：> 0xFFFFFF 的逻辑包自动拆帧、sequence 自增。
 
 use std::io::{self, Read, Write};
+use std::sync::Arc;
 
 /// 单帧 payload 上限（3B 长度字段所能表达的值）
 pub const MAX_FRAME_PAYLOAD: usize = 0x00FF_FFFF;
@@ -23,7 +24,7 @@ pub const CLIENT_FOUND_ROWS: u32 = 1 << 1;
 pub const CLIENT_LONG_FLAG: u32 = 1 << 2;
 pub const CLIENT_CONNECT_WITH_DB: u32 = 1 << 3;
 pub const CLIENT_PROTOCOL_41: u32 = 1 << 9;
-/// v1 不支持 TLS，不宣告
+/// TLS 升级（可选；配置 `MyConfig::tls` 时在 32B SSLRequest 后启用）
 pub const CLIENT_SSL: u32 = 1 << 11;
 pub const CLIENT_TRANSACTIONS: u32 = 1 << 13;
 pub const CLIENT_SECURE_CONNECTION: u32 = 1 << 15;
@@ -196,11 +197,56 @@ impl From<ReadError> for io::Error {
 /// 暂存阈值：响应体积超过此值先落盘一次，避免大结果集把整包攒在内存
 const STAGE_FLUSH_LIMIT: usize = 1 << 20;
 
+/// 连接底层流：明文，或 SSLRequest 后原位升级的 rustls 流。
+///
+/// `Plain(Option<T>)` 的 `None` 只作为升级时的占位（`T` 已移入 TLS 流），
+/// 正常读写路径永远不会看到它。用 enum 而非 boxed trait object，保持
+/// [`WireIo<T>`] 的泛型签名不变，也不需要 `T: Send + 'static` 约束。
+enum Inner<T: Read + Write> {
+    Plain(Option<T>),
+    Tls(Box<rustls::StreamOwned<rustls::ServerConnection, T>>),
+}
+
+fn already_upgraded() -> io::Error {
+    io::Error::new(io::ErrorKind::BrokenPipe, "stream already upgraded to TLS")
+}
+
+impl<T: Read + Write> Read for Inner<T> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Inner::Plain(Some(s)) => s.read(buf),
+            Inner::Plain(None) => Err(already_upgraded()),
+            Inner::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl<T: Read + Write> Write for Inner<T> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self {
+            Inner::Plain(Some(s)) => s.write(buf),
+            Inner::Plain(None) => Err(already_upgraded()),
+            Inner::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Inner::Plain(Some(s)) => s.flush(),
+            Inner::Plain(None) => Ok(()),
+            Inner::Tls(s) => s.flush(),
+        }
+    }
+}
+
 /// 连接级帧读写器。`seq` 既是写侧下一帧的 sequence_id，
 /// 也在每次 [`WireIo::read_packet`] 后自动同步为「读到的 seq + 1」，
 /// 恰好满足协议的响应侧延续规则（命令 seq 0 → 响应从 seq 1 起）。
+///
+/// 底层流可通过 [`WireIo::upgrade_tls`] 原位升级为 TLS；调用方持有的
+/// `WireIo<T>` 类型不变。
 pub struct WireIo<T: Read + Write> {
-    inner: T,
+    inner: Inner<T>,
     seq: u8,
     out: Vec<u8>,
 }
@@ -208,10 +254,38 @@ pub struct WireIo<T: Read + Write> {
 impl<T: Read + Write> WireIo<T> {
     pub fn new(inner: T) -> Self {
         Self {
-            inner,
+            inner: Inner::Plain(Some(inner)),
             seq: 0,
             out: Vec::with_capacity(4096),
         }
+    }
+
+    /// 把明文流原位升级为 TLS（rustls 服务端）。
+    ///
+    /// MySQL 的 SSLRequest 升级**没有文本应答字节**：读完 32B 请求后立即
+    /// 在同一连接上开始 TLS 握手。调用前先 `flush`（残留输出不得进入
+    /// TLS 通道）；这里没有再缓冲读，故不会丢字节。握手是惰性的——
+    /// 首次读/写时才执行，失败以 `io::Error` 返回（不 panic）。
+    pub fn upgrade_tls(&mut self, config: Arc<rustls::ServerConfig>) -> io::Result<()> {
+        self.flush()?;
+        let plain = match std::mem::replace(&mut self.inner, Inner::Plain(None)) {
+            Inner::Plain(Some(s)) => s,
+            other => {
+                self.inner = other;
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "stream already upgraded to TLS",
+                ));
+            }
+        };
+        let conn = rustls::ServerConnection::new(config).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("TLS server config rejected: {e}"),
+            )
+        })?;
+        self.inner = Inner::Tls(Box::new(rustls::StreamOwned::new(conn, plain)));
+        Ok(())
     }
 
     /// 读一个逻辑包（跨帧自动拼接）。`Ok(None)` = 对端已关闭。
@@ -280,8 +354,13 @@ impl<T: Read + Write> WireIo<T> {
         Ok(())
     }
 
+    /// 取回明文底层流。TLS 升级后 `T` 已被 rustls 独占，无法取回，
+    /// 此时 panic（仅供测试/组装检查明文路径）。
     pub fn into_inner(self) -> T {
-        self.inner
+        match self.inner {
+            Inner::Plain(Some(s)) => s,
+            _ => panic!("WireIo::into_inner called after TLS upgrade"),
+        }
     }
 }
 

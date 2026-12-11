@@ -19,13 +19,16 @@
   - 验收：大结果集/慢客户端测试。
 
 - [ ] **SA3 TLS 终止与身份边界**
-  - 现状（2026-12-12）：wire 层可选 TLS 已落地（rustls + ring）——配置
-    `PgConfig.tls` 时 SSLRequest 回 `'S'` 并在同一流上原位升级，否则保持 `'N'`；
-    PEM→`ServerConfig` helper 见 `dendro-pgwire::tls`。当前是单向 TLS、单证书。
+  - 现状（2026-12-12）：wire 层可选 TLS 已落地（rustls + ring，PG/MySQL 共用
+    同一版本）——PG 配置 `PgConfig.tls` 时 SSLRequest 回 `'S'` 并在同一流上原位
+    升级，否则保持 `'N'`；MySQL 配置 `MyConfig.tls` 时 greeting 宣告 CLIENT_SSL，
+    32B SSLRequest 后无文本应答字节、直接原位升级，否则保持 ERR 1043。
+    PEM→`ServerConfig` helper 见 `dendro-pgwire::tls` 与 `dendro-mywire::tls`。
+    当前是单向 TLS、单证书。
   - 未决：TLS 终止位置（gateway vs caller）、SNI 多证书、客户端证书（mTLS）、
     证书热轮换/重载、与 OIDC/SCRAM 的组合；认证仍是 trust/cleartext 配置。
-  - 验收：TLS+认证+查询端到端（已覆盖 rustls 客户端 over UnixStream，
-    见 TODO SQ2）；psql/JDBC 冒烟与配置文档待补。
+  - 验收：TLS+认证+查询端到端（PG 见 TODO SQ2，MySQL 见 TODO SQ19；均只覆盖
+    rustls 客户端 over UnixStream）；psql/mysql client/JDBC 冒烟与配置文档待补。
 
 - [ ] **SA4 多租户与资源治理**
   - 现状：`ConnGuard` 仅连接数；配额/审计/metrics/SLO 未闭环。
@@ -37,8 +40,8 @@
   - 方向：统一能力表与兼容矩阵；错误码/类型映射单一事实源。
   - 进展（2026-12-12）：PG/MySQL 各有 wire e2e 基线；MySQL 服务端预编译
     语句基线已落地（PREPARE/EXECUTE/CLOSE/RESET + 核心类型 binary 参数/结果，
-    见 TODO SQ17），但 long data、游标 FETCH、DECIMAL 语义、unsigned 全宽度、
-    TLS 与驱动级冒烟仍未完成。
+    见 TODO SQ17），MySQL 可选 TLS 已落地（见 TODO SQ19）；但 long data、
+    游标 FETCH、DECIMAL 语义、unsigned 全宽度与驱动级冒烟仍未完成。
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**
