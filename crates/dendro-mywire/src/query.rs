@@ -2,7 +2,7 @@
 //!
 //! 命令矩阵：COM_QUIT / COM_INIT_DB / COM_QUERY / COM_FIELD_LIST / COM_STATISTICS /
 //! COM_PING；预编译语句 COM_STMT_PREPARE / EXECUTE / CLOSE / RESET /
-//! SEND_LONG_DATA；其余未知命令 → ERR 1047 "08S01"。
+//! SEND_LONG_DATA / FETCH；其余未知命令 → ERR 1047 "08S01"。
 //!
 //! COM_QUERY：整段 SQL 交给 `sess.exec()`（多语句切分在引擎内，SPEC 10 §6；
 //! CLIENT_MULTI_STATEMENTS 下客户端也是逐条发 COM_QUERY）。多个 Output 时
@@ -12,14 +12,22 @@
 //! PREPARE 转发 `sess.prepare`，EXECUTE 解析 binary 参数后调
 //! `sess.exec_prepared` 一次；结果行按 binary protocol 编码（见
 //! [`crate::prepared`]）。基线范围见 crate 文档与 TODO「剩余缺口」。
+//!
+//! 服务端游标（MySQL 8.0 `sql_prepare.cc::mysqld_stmt_execute/fetch`）：
+//! EXECUTE 的 flags 含 `CURSOR_TYPE_READ_ONLY (0x01)` 且输出为 Rows 时，
+//! 行包全部缓存进语句，只回元数据 + EOF(`SERVER_STATUS_CURSOR_EXISTS`)；
+//! COM_STMT_FETCH (0x1c) 每次回至多 num_rows 行 + EOF（仍有行 →
+//! CURSOR_EXISTS，取尽 → LAST_ROW_SENT）。Command 输出照常回 OK，无游标。
 
 use crate::codec::{
     eof_packet, err_packet, ok_packet, write_lenenc_int, write_lenenc_str, Reader, WireIo,
-    SERVER_MORE_RESULTS_EXISTS, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS,
+    SERVER_MORE_RESULTS_EXISTS, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_CURSOR_EXISTS,
+    SERVER_STATUS_IN_TRANS, SERVER_STATUS_LAST_ROW_SENT,
 };
 use crate::column_def::column_def_bytes;
 use crate::prepared::{
-    encode_binary_rows, read_execute_params, LongDataError, ParamError, PreparedStmt, PreparedTable,
+    encode_binary_rows, read_execute_params, LongDataError, ParamError, PreparedStmt,
+    PreparedTable, CURSOR_TYPE_READ_ONLY,
 };
 use crate::MyConfig;
 use dendro_sql::wire::WireSession;
@@ -42,6 +50,7 @@ const COM_STMT_EXECUTE: u8 = 0x17;
 const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
 const COM_STMT_CLOSE: u8 = 0x19;
 const COM_STMT_RESET: u8 = 0x1a;
+const COM_STMT_FETCH: u8 = 0x1c;
 
 const NULL_CELL: u8 = 0xFB;
 
@@ -101,6 +110,7 @@ pub fn dispatch<T: Read + Write>(
         }
         COM_STMT_RESET => stmt_reset(io, sess, body, stmts)?,
         COM_STMT_SEND_LONG_DATA => stmt_send_long_data(io, body, stmts)?,
+        COM_STMT_FETCH => stmt_fetch(io, sess, body, stmts)?,
         _ => {
             io.write_packet(&err_packet(1047, "08S01", "unknown command"))?;
         }
@@ -230,6 +240,10 @@ fn stmt_prepare<T: Read + Write>(
 /// 经 COM_STMT_SEND_LONG_DATA 送过长数据的参数仍占 bitmap/type 槽位，
 /// 但 values 区不含它的字节（规则见 [`read_execute_params`]）。
 /// 每次执行只调用一次 `sess.exec_prepared`。
+///
+/// `flags & CURSOR_TYPE_READ_ONLY` 且输出为 Rows：行包缓存进语句，只回
+/// 元数据 + EOF(CURSOR_EXISTS)，不开流式结果（见 [`stmt_fetch`]）。
+/// Command 输出无论有无游标位都回 OK，不建立游标。
 fn stmt_execute<T: Read + Write>(
     io: &mut WireIo<T>,
     sess: &mut dyn WireSession,
@@ -241,13 +255,20 @@ fn stmt_execute<T: Read + Write>(
         Ok(v) => v,
         Err(_) => return malformed_execute(io),
     };
-    // flags（游标等）与 iteration_count（恒为 1）基线忽略
-    if r.u8().is_err() || r.u32_le().is_err() {
+    // flags：bit0 = CURSOR_TYPE_READ_ONLY；其余位（FOR_UPDATE/SCROLLABLE）
+    // 基线不实现，按无游标处理。iteration_count 恒为 1，忽略。
+    let Ok(flags) = r.u8() else {
+        return malformed_execute(io);
+    };
+    if r.u32_le().is_err() {
         return malformed_execute(io);
     }
+    let cursor_requested = flags & CURSOR_TYPE_READ_ONLY != 0;
     let Some(stmt) = stmts.get_mut(stmt_id) else {
         return unknown_stmt(io, stmt_id, "mysqld_stmt_execute");
     };
+    // 再次 EXECUTE 先关闭旧游标：之后 FETCH 必须建立在新游标上（成败皆然）。
+    stmt.close_cursor();
     let params = match read_execute_params(&mut r, stmt) {
         Ok(p) => p,
         Err(ParamError::Malformed) => return malformed_execute(io),
@@ -258,14 +279,86 @@ fn stmt_execute<T: Read + Write>(
     };
     let name = stmt.name.clone();
     match sess.exec_prepared(&name, &params) {
-        // Command：与 COM_QUERY 一致，tag 作为 OK 的 info 附带
+        // Command：与 COM_QUERY 一致，tag 作为 OK 的 info 附带；无游标。
         Ok(Output::Command { tag, affected }) => {
             io.write_packet(&ok_packet(affected, 0, status(sess, false), Some(&tag)))?;
         }
-        Ok(Output::Rows(rs)) => write_binary_result_set(io, sess, &rs)?,
+        Ok(Output::Rows(rs)) => {
+            // 先完整编码：失败时 ERR 1235 是首个响应包，不会留下半截结果流。
+            let rows = match encode_binary_rows(&rs) {
+                Ok(rows) => rows,
+                Err(msg) => {
+                    io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
+                    return Ok(());
+                }
+            };
+            if cursor_requested {
+                stmt.open_cursor(rows);
+                write_binary_metadata(io, sess, &rs.columns, SERVER_STATUS_CURSOR_EXISTS)?;
+            } else {
+                write_binary_result_set(io, sess, &rs.columns, &rows)?;
+            }
+        }
         Err(e) => io.write_packet(&err_from(&e))?,
     }
     Ok(())
+}
+
+/// COM_STMT_FETCH：`stmt_id(4) | num_rows(4)`。
+///
+/// 无打开游标 → ERR 1243 "HY000"（见下方差异说明），其余情况回至多
+/// `num_rows` 个 binary row 包 + EOF：
+/// - 缓存仍有未发行 → EOF `SERVER_STATUS_CURSOR_EXISTS`；
+/// - 本页取尽缓存（含「取过末尾后再 FETCH」）→ EOF
+///   `SERVER_STATUS_LAST_ROW_SENT`，行数为 0。
+///
+/// 状态位在原 [`status`]（AUTOCOMMIT / IN_TRANS）之上按上述规则叠加。
+///
+/// 与 MySQL 服务端的已知差异（有意）：
+/// 1. 无游标时 MySQL 回 ER_STMT_HAS_NO_OPEN_CURSOR (1421)；本项目按 wire
+///    契约统一用 1243（与未知 stmt_id 同码），消息区分两种情况。
+/// 2. MySQL 取尽后关闭游标，客户端库在本地用 LAST_ROW_SENT 拦下重复 FETCH
+///    （libmariadb `stmt_cursor_fetch`）；本实现保留「已到末尾」状态，
+///    再次 FETCH 仍回空结果 + LAST_ROW_SENT，便于客户端按同一循环收尾。
+fn stmt_fetch<T: Read + Write>(
+    io: &mut WireIo<T>,
+    sess: &mut dyn WireSession,
+    body: &[u8],
+    stmts: &mut PreparedTable,
+) -> io::Result<()> {
+    let mut r = Reader::new(body);
+    let (Ok(stmt_id), Ok(num_rows)) = (r.u32_le(), r.u32_le()) else {
+        io.write_packet(&err_packet(
+            ER_PARSE_ERROR,
+            "42000",
+            "malformed COM_STMT_FETCH payload",
+        ))?;
+        return Ok(());
+    };
+    let Some(stmt) = stmts.get_mut(stmt_id) else {
+        return unknown_stmt(io, stmt_id, "mysqld_stmt_fetch");
+    };
+    let Some((rows, exhausted)) = stmt.fetch(num_rows as usize) else {
+        io.write_packet(&err_packet(
+            ER_UNKNOWN_STMT_HANDLER,
+            "HY000",
+            &format!(
+                "No open cursor for prepared statement handler ({stmt_id}) \
+                 given to mysqld_stmt_fetch"
+            ),
+        ))?;
+        return Ok(());
+    };
+    for row in rows {
+        io.write_packet(row)?;
+    }
+    let mut st = status(sess, false);
+    st |= if exhausted {
+        SERVER_STATUS_LAST_ROW_SENT
+    } else {
+        SERVER_STATUS_CURSOR_EXISTS
+    };
+    io.write_packet(&eof_packet(st))
 }
 
 /// COM_STMT_SEND_LONG_DATA：`stmt_id(4) | param_id(2) | data`。
@@ -355,34 +448,39 @@ fn unknown_stmt<T: Read + Write>(io: &mut WireIo<T>, id: u32, cmd: &str) -> io::
     ))
 }
 
-/// binary 结果集：column_count lenenc → ColumnDefinition41×N → EOF →
-/// binary row（0x00 + NULL bitmap + 值）×M → EOF。
+/// binary 结果集（无游标）：column_count lenenc → ColumnDefinition41×N →
+/// EOF → binary row（0x00 + NULL bitmap + 值）×M → EOF。
 ///
-/// 行先全部编码成功再开始写；不支持的类型回 ERR 1235 作为**首个**响应包，
-/// 不会留下半截结果流。
+/// 行已由调用方（[`encode_binary_rows`]）完整编码；编码失败发生在任何
+/// 响应帧之前，不会留下半截结果流。
 fn write_binary_result_set<T: Read + Write>(
     io: &mut WireIo<T>,
     sess: &dyn WireSession,
-    rs: &RecordSet,
+    columns: &[ColumnMeta],
+    rows: &[Vec<u8>],
 ) -> io::Result<()> {
-    let rows = match encode_binary_rows(rs) {
-        Ok(rows) => rows,
-        Err(msg) => {
-            io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
-            return Ok(());
-        }
-    };
-    let mut buf = Vec::with_capacity(9);
-    write_lenenc_int(&mut buf, rs.columns.len() as u64);
-    io.write_packet(&buf)?;
-    for col in &rs.columns {
-        io.write_packet(&column_def_bytes(col))?;
-    }
-    io.write_packet(&eof_packet(status(sess, false)))?;
-    for row in &rows {
+    write_binary_metadata(io, sess, columns, 0)?;
+    for row in rows {
         io.write_packet(row)?;
     }
     io.write_packet(&eof_packet(status(sess, false)))
+}
+
+/// binary 结果集的元数据段：column_count lenenc → ColumnDefinition41×N →
+/// EOF（status 叠加 `extra`，游标 EXECUTE 用 SERVER_STATUS_CURSOR_EXISTS）。
+fn write_binary_metadata<T: Read + Write>(
+    io: &mut WireIo<T>,
+    sess: &dyn WireSession,
+    columns: &[ColumnMeta],
+    extra: u16,
+) -> io::Result<()> {
+    let mut buf = Vec::with_capacity(9);
+    write_lenenc_int(&mut buf, columns.len() as u64);
+    io.write_packet(&buf)?;
+    for col in columns {
+        io.write_packet(&column_def_bytes(col))?;
+    }
+    io.write_packet(&eof_packet(status(sess, false) | extra))
 }
 
 /// text 结果集：column_count lenenc → ColumnDefinition41×N → EOF → 行×M → EOF

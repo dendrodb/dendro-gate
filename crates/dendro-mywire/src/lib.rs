@@ -12,10 +12,12 @@
 //! 能力协商：不宣告 CLIENT_DEPRECATE_EOF，统一走 EOF 包（SPEC 06 §3 简化）；
 //! 客户端按服务端宣告的能力回退，均兼容。
 //!
-//! 预编译语句基线：PREPARE/EXECUTE/CLOSE/RESET/SEND_LONG_DATA + 核心类型
-//! binary 参数/结果；长数据参数在 EXECUTE 的 values 区省略字节、随执行清空。
-//! 尚未覆盖游标（COM_STMT_FETCH）、unsigned 宽度全语义（u64 超 i64 报 1235）、
-//! DECIMAL 参数、TINY/MEDIUM/LONG_BLOB 与 GEOMETRY/JSON 的长数据类型。
+//! 预编译语句基线：PREPARE/EXECUTE/CLOSE/RESET/SEND_LONG_DATA/FETCH + 核心类型
+//! binary 参数/结果；长数据参数在 EXECUTE 的 values 区省略字节、随执行清空；
+//! `CURSOR_TYPE_READ_ONLY` 建立服务端游标（行缓存进语句，EXECUTE 只回元数据，
+//! `COM_STMT_FETCH` 按页续发，末页 EOF 置 LAST_ROW_SENT）。尚未覆盖：
+//! CURSOR_TYPE_FOR_UPDATE/SCROLLABLE、unsigned 宽度全语义（u64 超 i64 报
+//! 1235）、DECIMAL 参数、TINY/MEDIUM/LONG_BLOB 与 GEOMETRY/JSON 的长数据类型。
 //!
 //! TLS（可选）：配置 [`MyConfig::tls`] 时 greeting 宣告 CLIENT_SSL，客户端发
 //! 32B SSLRequest 后在同一流上原位升级 rustls（无文本应答字节），随后

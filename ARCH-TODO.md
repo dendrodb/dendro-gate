@@ -14,7 +14,9 @@
 - [ ] **SA2 流式执行与背压**
   - 现状：扩展协议支持 wire 级 PortalSuspended（2026-12-12）：首次 Execute
     缓存 Output，后续按 max_rows 续发 DataRow；但 `WireSession` 仍返回完整
-    `RecordSet`，结果集整表物化。引擎侧流式、背压与内存预算未做。
+    `RecordSet`，结果集整表物化。MySQL 服务端游标（TODO SQ21）同样在
+    wire 层缓存全部 binary row 包后按 FETCH 分页。引擎侧流式、背压与
+    内存预算未做。
   - 方向：DataRow 流式 + PortalSuspended + 背压；定义内存预算。
   - 验收：大结果集/慢客户端测试。
 
@@ -41,9 +43,10 @@
   - 进展（2026-12-12）：PG/MySQL 各有 wire e2e 基线；MySQL 服务端预编译
     语句基线已落地（PREPARE/EXECUTE/CLOSE/RESET + 核心类型 binary 参数/结果，
     见 TODO SQ17），COM_STMT_SEND_LONG_DATA 长数据参数已落地（见 TODO SQ20），
-    MySQL 可选 TLS 已落地（见 TODO SQ19）；但游标 FETCH（COM_STMT_FETCH）、
-    DECIMAL 语义、unsigned 全宽度、长数据类型的扩展覆盖（TINY/MEDIUM/
-    LONG_BLOB、GEOMETRY/JSON）与驱动级冒烟仍未完成。
+    服务端游标（CURSOR_TYPE_READ_ONLY + COM_STMT_FETCH）已落地（见 TODO SQ21），
+    MySQL 可选 TLS 已落地（见 TODO SQ19）；剩余缺口为 DECIMAL 语义、
+    unsigned 全宽度、长数据/结果类型的扩展覆盖（TINY/MEDIUM/LONG_BLOB、
+    GEOMETRY/JSON）与驱动级冒烟。
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**

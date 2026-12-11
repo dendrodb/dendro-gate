@@ -13,6 +13,12 @@
 //!   值取自缓冲（规则与 MySQL 8.0 服务端一致，详见 [`read_execute_params`]）。
 //! - 结果行：上述核心 [`ColType`] 的 binary row 编码。
 //!
+//! 服务端游标（`CURSOR_TYPE_READ_ONLY` + `COM_STMT_FETCH`）：EXECUTE 时把
+//! 结果行**一次性**编码并缓存进语句（只调用一次 `exec_prepared`），响应仅
+//! 元数据（列数 + ColumnDefinition41×N + 带 `SERVER_STATUS_CURSOR_EXISTS`
+//! 的 EOF）；FETCH 按页从缓存续发 binary row，末页 EOF 置
+//! `SERVER_STATUS_LAST_ROW_SENT`。RESET/CLOSE/再次 EXECUTE 均丢弃缓存。
+//!
 //! 不支持：`MYSQL_TYPE_NEWDECIMAL`（DECIMAL 语义）、BIT/GEOMETRY/JSON 等
 //! 扩展类型 → 由调用方回 ERR 1235 "42000"（ER_NOT_SUPPORTED_YET），
 //! 绝不写半截行污染结果流。长数据只接受 STRING/VAR_STRING/BLOB 三种 wire
@@ -38,6 +44,21 @@ pub struct BoundParam {
     pub unsigned: bool,
 }
 
+/// COM_STMT_EXECUTE 的 flags 字节：请求只读服务端游标
+/// （`mysql_com.h: CURSOR_TYPE_READ_ONLY`）。
+pub const CURSOR_TYPE_READ_ONLY: u8 = 0x01;
+
+/// 服务端游标缓存：EXECUTE 时一次性编码全部 binary row 包，FETCH 按页切片。
+///
+/// 游标只缓存**已编码的行包**（0x00 头 + NULL bitmap + 值），FETCH 时原样
+/// 写回，因此引擎只执行一次、也不存在「列定义已发、行编码才失败」的窗口。
+#[derive(Debug, Clone)]
+struct StmtCursor {
+    rows: Vec<Vec<u8>>,
+    /// 下一行下标（0 起）；等于 `rows.len()` 表示已取尽。
+    pos: usize,
+}
+
 /// 一条服务端预编译语句的协议侧状态。
 #[derive(Debug, Clone)]
 pub struct PreparedStmt {
@@ -55,6 +76,9 @@ pub struct PreparedStmt {
     /// 键不存在 → 值照常在 EXECUTE 包内。EXECUTE（成败均然）/ RESET / CLOSE
     /// 都会清空（MySQL `reset_stmt_parameters` 语义）。
     long_data: HashMap<u16, Vec<u8>>,
+    /// 打开的服务端游标（仅 CURSOR_TYPE_READ_ONLY 的 Rows 输出）；
+    /// EXECUTE / RESET / CLOSE 清空。
+    cursor: Option<StmtCursor>,
 }
 
 /// `COM_STMT_SEND_LONG_DATA` 追加失败原因。
@@ -72,6 +96,7 @@ impl PreparedStmt {
             result_columns,
             bound_types: Vec::new(),
             long_data: HashMap::new(),
+            cursor: None,
         }
     }
 
@@ -95,11 +120,44 @@ impl PreparedStmt {
         std::mem::take(&mut self.long_data)
     }
 
-    /// COM_STMT_RESET：保留语句，清空绑定类型与长数据缓冲
+    /// COM_STMT_RESET：保留语句，清空绑定类型、长数据缓冲与游标
     /// （下次 EXECUTE 必须重新给类型；MySQL `mysqld_stmt_reset` 同语义）。
     pub fn reset(&mut self) {
         self.bound_types.clear();
         self.long_data.clear();
+        self.cursor = None;
+    }
+
+    /// 打开服务端游标：缓存本次 EXECUTE 已编码的全部 binary row 包。
+    /// 已有游标被替换（MySQL 再次 EXECUTE 会先关闭旧游标）。
+    pub fn open_cursor(&mut self, rows: Vec<Vec<u8>>) {
+        self.cursor = Some(StmtCursor { rows, pos: 0 });
+    }
+
+    /// 关闭游标（EXECUTE 开始时、以及 RESET 时调用）。之后 FETCH → 无游标。
+    pub fn close_cursor(&mut self) {
+        self.cursor = None;
+    }
+
+    pub fn has_cursor(&self) -> bool {
+        self.cursor.is_some()
+    }
+
+    /// 从游标取至多 `num_rows` 个已编码行包。
+    ///
+    /// 返回 `(行包切片, 是否已到末尾)`；`true` → 调用方在 EOF 置
+    /// `SERVER_STATUS_LAST_ROW_SENT`，否则置 `SERVER_STATUS_CURSOR_EXISTS`。
+    /// 无打开游标 → `None`（调用方回 ERR 1243）。
+    ///
+    /// 取尽后游标仍保留在「已到末尾」状态：再次 FETCH 返回空切片 + `true`
+    /// （与 MySQL 只在客户端本地拦下重复 FETCH 不同，见 query.rs 差异说明）。
+    pub fn fetch(&mut self, num_rows: usize) -> Option<(&[Vec<u8>], bool)> {
+        let cur = self.cursor.as_mut()?;
+        let remaining = cur.rows.len() - cur.pos;
+        let start = cur.pos;
+        cur.pos += num_rows.min(remaining);
+        let exhausted = cur.pos == cur.rows.len();
+        Some((&cur.rows[start..cur.pos], exhausted))
     }
 }
 
@@ -592,16 +650,46 @@ mod tests {
     }
 
     #[test]
-    fn reset_clears_bound_types_and_long_data() {
+    fn reset_clears_bound_types_long_data_and_cursor() {
         let mut stmt = PreparedStmt::new("p".into(), vec![ColType::Utf8], vec![]);
         stmt.bound_types = vec![BoundParam {
             ty: MYSQL_TYPE_VAR_STRING,
             unsigned: false,
         }];
         stmt.append_long_data(0, b"x").unwrap();
+        stmt.open_cursor(vec![vec![0u8, 0u8, 1, 0, 0, 0]]);
         stmt.reset();
         assert!(stmt.bound_types.is_empty());
         assert!(stmt.long_data.is_empty());
+        assert!(!stmt.has_cursor());
+        assert_eq!(stmt.fetch(1), None);
+    }
+
+    #[test]
+    fn cursor_pages_rows_and_reports_exhaustion() {
+        let mut stmt = PreparedStmt::new("p".into(), vec![], vec![]);
+        let row = |v: i32| {
+            let mut b = vec![0u8, 0u8];
+            b.extend_from_slice(&v.to_le_bytes());
+            b
+        };
+        stmt.open_cursor((1..=5).map(row).collect());
+        assert!(stmt.has_cursor());
+
+        let (rows, exhausted) = stmt.fetch(2).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(!exhausted);
+        let (rows, exhausted) = stmt.fetch(2).unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(!exhausted);
+        let (rows, exhausted) = stmt.fetch(2).unwrap();
+        assert_eq!(rows.len(), 1, "只剩最后一行");
+        assert!(exhausted);
+
+        // 取尽后继续 FETCH：空切片 + 仍是「末尾」
+        let (rows, exhausted) = stmt.fetch(2).unwrap();
+        assert!(rows.is_empty());
+        assert!(exhausted);
     }
 
     #[test]

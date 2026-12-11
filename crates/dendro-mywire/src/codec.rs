@@ -50,6 +50,11 @@ pub const SERVER_CAPABILITIES: u32 = CLIENT_LONG_PASSWORD
 pub const SERVER_STATUS_IN_TRANS: u16 = 0x0001;
 pub const SERVER_STATUS_AUTOCOMMIT: u16 = 0x0002;
 pub const SERVER_MORE_RESULTS_EXISTS: u16 = 0x0008;
+/// 服务端游标已打开：COM_STMT_EXECUTE（CURSOR_TYPE_READ_ONLY）的元数据 EOF，
+/// 以及 COM_STMT_FETCH 尚有未读行时的 EOF。
+pub const SERVER_STATUS_CURSOR_EXISTS: u16 = 0x0040;
+/// 游标已取到末尾：COM_STMT_FETCH 的最后一页 EOF。
+pub const SERVER_STATUS_LAST_ROW_SENT: u16 = 0x0080;
 
 // ———— payload 首字节 ————
 pub const OK_HEADER: u8 = 0x00;

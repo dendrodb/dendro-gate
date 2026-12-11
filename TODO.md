@@ -108,11 +108,10 @@
     row（0x00 + NULL bitmap + 值）编码；不支持类型回 ERR 1235 "42000"，
     未知 stmt_id 回 ERR 1243 "HY000"。测试见
     `crates/dendro-mywire/tests/prepared.rs`（基线 8 例；长数据用例见 SQ20）。
-  - 已知缺口（**不宣称完整 MySQL 兼容**）：游标（COM_STMT_FETCH，EXECUTE
-    的 CURSOR_TYPE_READ_ONLY 仍被忽略）；DECIMAL/NEWDECIMAL 参数；unsigned
+  - 已知缺口（**不宣称完整 MySQL 兼容**）：DECIMAL/NEWDECIMAL 参数；unsigned
     BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TINY/MEDIUM/LONG_BLOB、
-    GEOMETRY/JSON 长数据类型。（`COM_STMT_SEND_LONG_DATA` 已由 SQ20 补齐；
-    TLS 见 SQ19。）
+    GEOMETRY/JSON 长数据类型。（`COM_STMT_SEND_LONG_DATA` 已由 SQ20 补齐，
+    服务端游标 `COM_STMT_FETCH` 已由 SQ21 补齐；TLS 见 SQ19。）
   - 验收（剩余）：真实引擎 `WireSession` 下 JDBC/Connector 冒烟（依赖 SQ1）。
 
 - [x] **SQ18 wire fuzz 基线**
@@ -157,10 +156,45 @@
     长数据 + 内联混合、BLOB、空 chunk、1235/1064、1243、1210、RESET/CLOSE
     清空、执行后清空），`prepared.rs` 内 6 个单元测试（追加/范围检查/
     take 清空/优先级/不兼容类型）。
-  - 已知缺口（**不宣称完整 MySQL 兼容**）：COM_STMT_FETCH/游标
-    （CURSOR_TYPE_READ_ONLY 仍未实现，EXECUTE flags 被忽略）；
-    TINY/MEDIUM/LONG_BLOB 长数据类型仍 1235（MySQL 接受这三种）；
-    GEOMETRY/JSON/BIT 等扩展类型仍不支持；长数据累积无
-    max_allowed_packet 上限（与 MySQL 服务端一致，连接级内存配额见
-    ARCH-TODO SA4）；DECIMAL/NEWDECIMAL 参数；unsigned BIGINT 超 i64；
-    驱动级冒烟依赖 SQ1。
+  - 已知缺口（**不宣称完整 MySQL 兼容**）：TINY/MEDIUM/LONG_BLOB 长数据类型
+    仍 1235（MySQL 接受这三种）；GEOMETRY/JSON/BIT 等扩展类型仍不支持；
+    长数据累积无 max_allowed_packet 上限（与 MySQL 服务端一致，连接级内存
+    配额见 ARCH-TODO SA4）；DECIMAL/NEWDECIMAL 参数；unsigned BIGINT 超 i64；
+    驱动级冒烟依赖 SQ1。（服务端游标已由 SQ21 补齐。）
+
+- [x] **SQ21 MySQL 服务端游标（COM_STMT_FETCH）**
+  - 完成（2026-12-12）：`crates/dendro-mywire/src/prepared.rs` 给语句加
+    游标缓存（EXECUTE 时一次性编码的全部 binary row 包 + 读位置）；
+    `query.rs` 处理 EXECUTE 的 flags 与 `COM_STMT_FETCH`（0x1c，
+    `stmt_id(4)|num_rows(4)`）。
+  - 协议常量（对齐 MySQL `mysql_com.h` / `mariadb_com.h`）：
+    EXECUTE flags `CURSOR_TYPE_READ_ONLY = 0x01`；
+    `SERVER_STATUS_CURSOR_EXISTS = 0x0040`、
+    `SERVER_STATUS_LAST_ROW_SENT = 0x0080`（`codec.rs`）。
+  - EXECUTE（带游标位且输出为 Rows）：只调用一次 `sess.exec_prepared`，
+    行包缓存进语句；响应仅为 column_count + ColumnDefinition41×N +
+    EOF（status 叠加 CURSOR_EXISTS），**不发任何行包**。Command 输出无论
+    有无游标位都回普通 OK，不建立游标。flags 的
+    FOR_UPDATE(0x02)/SCROLLABLE(0x04) 未实现，按无游标处理。
+  - FETCH：回至多 num_rows 个 binary row；EOF 在基础 status
+    （AUTOCOMMIT/IN_TRANS）上叠加——仍有未发行 → CURSOR_EXISTS，
+    本页取尽（含取尽后再 FETCH）→ LAST_ROW_SENT，行数为 0。取尽后
+    游标保留「已到末尾」状态，重复 FETCH 仍回空 + LAST_ROW_SENT。
+    `exec_prepared` 在游标生命周期内只被调用一次。
+  - 错误码：未知 stmt_id → ERR 1243 "HY000"；语句存在但无打开游标
+    （未请求游标 / RESET 后 / CLOSE 后）→ 同为 1243 "HY000"（消息区分）；
+    FETCH 包不足 8 字节 → ERR 1064 "42000"。
+  - 与 MySQL 服务端的已知差异（有意）：(1) 无游标时 MySQL 回
+    ER_STMT_HAS_NO_OPEN_CURSOR (1421)，本项目按 wire 契约统一 1243；
+    (2) MySQL 取尽后关闭游标、客户端库本地拦下重复 FETCH，本实现保留
+    末尾状态并重复回 LAST_ROW_SENT（对驱动循环兼容）。
+  - RESET 清游标 + 绑定类型 + 长数据缓冲；再次 EXECUTE 先关闭旧游标；
+    CLOSE 随语句丢弃。
+  - 测试：`crates/dendro-mywire/tests/cursor.rs` 9 例（元数据无行、
+    fetch(2)×2 + 1 + 重复取尽、RESET/CLOSE 后 1243、非游标全量流式、
+    Command + 游标位回 OK、重新 EXECUTE 重置游标、畸形包 1064、
+    未知 id 1243），`prepared.rs` 内 2 个单元测试（分页/末尾、RESET 清游标）。
+  - 已知缺口（**不宣称完整 MySQL 兼容**）：CURSOR_TYPE_FOR_UPDATE /
+    SCROLLABLE；游标行缓存整表物化在内存（引擎侧流式见 ARCH-TODO SA2）；
+    BLOB 变体（TINY/MEDIUM/LONG_BLOB）；DECIMAL/NEWDECIMAL；
+    unsigned BIGINT 超 i64；引擎 `WireSession` 实现与驱动冒烟（SQ1）。
