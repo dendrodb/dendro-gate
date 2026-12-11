@@ -70,11 +70,7 @@ pub(crate) fn data_row(cols: &[ColumnMeta], row: &[Option<String>], formats: &[i
 ///
 /// 注意：RowDescription 只随 Describe/简单查询发送——扩展协议 Execute
 /// 的行描述由 Describe 提供（PG 协议语义），这里不发。
-pub(crate) fn emit_rows<T: io::Read + io::Write>(
-    pg: &mut PgStream<T>,
-    rs: &RecordSet,
-    formats: &[i16],
-) -> io::Result<()> {
+pub(crate) fn emit_rows(pg: &mut PgStream, rs: &RecordSet, formats: &[i16]) -> io::Result<()> {
     let n = rs.total_rows();
     for row in rs.text_rows() {
         pg.send(&data_row(&rs.columns, &row, formats));
@@ -85,10 +81,7 @@ pub(crate) fn emit_rows<T: io::Read + io::Write>(
 }
 
 /// 简单查询语境下的完整 Output 发送（Rows 带 RowDescription，format=0）
-pub(crate) fn emit_output<T: io::Read + io::Write>(
-    pg: &mut PgStream<T>,
-    out: Output,
-) -> io::Result<()> {
+pub(crate) fn emit_output(pg: &mut PgStream, out: Output) -> io::Result<()> {
     match out {
         Output::Command { tag, .. } => {
             pg.send(&BeMessage::CommandComplete(tag));
@@ -102,8 +95,8 @@ pub(crate) fn emit_output<T: io::Read + io::Write>(
 }
 
 /// 处理一条 'Q'：执行 → 每语句响应 → ReadyForQuery → flush
-pub(crate) fn handle_query<T: io::Read + io::Write>(
-    pg: &mut PgStream<T>,
+pub(crate) fn handle_query(
+    pg: &mut PgStream,
     sess: &mut dyn dendro_sql::wire::WireSession,
     sql: &str,
 ) -> io::Result<()> {

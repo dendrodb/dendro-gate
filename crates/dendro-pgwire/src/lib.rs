@@ -7,7 +7,7 @@
 //! ```text
 //! serve_with(addr, cfg, factory)  阻塞监听，每连接 std::thread::spawn
 //!   └─ handle_connection(stream, Box<dyn WireSession>, PgConfig)
-//!        ├─ startup.rs    startup + 认证 + ParameterStatus/BackendKeyData/RFQ
+//!        ├─ startup.rs    startup + SSLRequest/TLS + 认证 + ParameterStatus/BackendKeyData/RFQ
 //!        ├─ simple_query.rs   'Q'
 //!        └─ extended.rs       P/B/D/E/C/H/S（出错跳过直到 Sync）
 //! ```
@@ -23,6 +23,10 @@ pub mod param;
 mod parse;
 pub mod simple_query;
 pub mod startup;
+pub mod tls;
+
+// 上层需要在 `PgConfig::tls` 里构造 `rustls::ServerConfig`，重导出避免版本漂移
+pub use rustls;
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener};
@@ -46,15 +50,25 @@ pub struct PgConfig {
     /// 连接数守卫（S-3）：超限回 FATAL 53300 后断开；None = 不限。
     /// 由服务器装配提供（PG/MySQL 共享同一计数器）
     pub conn_guard: Option<std::sync::Arc<dendro_sql::wire::ConnGuard>>,
+    /// Some → SSLRequest 回 'S' 并升级 TLS（rustls 服务端）；
+    /// None → 保持 v1 行为：回 'N'，继续明文 startup。
+    pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
 impl PgConfig {
-    /// trust 认证 + 无连接守卫
+    /// trust 认证 + 无连接守卫 + 无 TLS
     pub fn trust() -> Self {
         Self {
             password: None,
             conn_guard: None,
+            tls: None,
         }
+    }
+}
+
+impl Default for PgConfig {
+    fn default() -> Self {
+        Self::trust()
     }
 }
 
@@ -175,7 +189,10 @@ pub fn serve_listener(
 /// 返回 `Ok(())` 表示客户端正常结束（EOF 或 Terminate）；协议违规/
 /// IO 错误以 `Err` 返回（致命 ErrorResponse 已发出后才返回 Err 的场景
 /// 除外——协议错误在发送 FATAL 后断连）。
-pub fn handle_connection<T: Read + Write>(
+///
+/// `stream` 可以是 `TcpStream` / `UnixStream` 等任意 `Read + Write + Send`
+/// 阻塞流；TLS 是否启用由 `cfg.tls` 决定（SSLRequest 协商后原位升级）。
+pub fn handle_connection<T: Read + Write + Send + 'static>(
     stream: T,
     mut sess: Box<dyn WireSession>,
     cfg: PgConfig,

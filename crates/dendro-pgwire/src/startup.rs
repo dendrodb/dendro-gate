@@ -1,7 +1,8 @@
 //! startup / 认证阶段（SPEC 06 §2.1）：
 //!
 //! ```text
-//! SSLRequest? → 'N'（拒绝） / GSSENCRequest? → 'N'（拒绝）
+//! SSLRequest? → 'S' + TLS 升级（配置了 tls） / 'N'（未配置，明文继续）
+//! GSSENCRequest? → 'N'（拒绝）
 //! CancelRequest → 直接关闭
 //! StartupMessage(protocol 3.x) → AuthenticationOk（trust）
 //!     或 AuthenticationCleartextPassword → 密码比对 → OK / FATAL 28P01
@@ -42,18 +43,28 @@ const PARAM_STATUS: &[(&str, &str)] = &[
 ///
 /// 返回 `Ok(None)` 表示连接应关闭（CancelRequest / 认证失败 / 协议版本
 /// 不支持 / 对端断开），错误响应已发出。
-pub fn handshake<T: io::Read + io::Write>(
-    pg: &mut PgStream<T>,
-    cfg: &PgConfig,
-) -> io::Result<Option<(StartupParams, i32)>> {
+pub fn handshake(pg: &mut PgStream, cfg: &PgConfig) -> io::Result<Option<(StartupParams, i32)>> {
     // SSL/GSS 协商可能重复出现（客户端在收到 'N' 后发真正的 startup）
     loop {
         let Some(pkt) = pg.read_startup()? else {
             return Ok(None);
         };
         match pkt {
-            StartupPacket::SslRequest | StartupPacket::GssEncRequest => {
-                // SPEC 06 §2.1：v1 不支持 TLS/GSS 加密，回应拒绝并等待明文 startup
+            StartupPacket::SslRequest => {
+                if let Some(tls) = &cfg.tls {
+                    // 先回原始 'S'（无长度前缀），再在同一个流上原地升级 TLS；
+                    // 后续 StartupMessage 从 TLS 通道读取。
+                    pg.write_raw(b"S");
+                    pg.flush()?;
+                    pg.upgrade_tls(std::sync::Arc::clone(tls))?;
+                } else {
+                    // SPEC 06 §2.1：未配置 TLS 时保持 v1 行为，拒绝并等待明文 startup
+                    pg.write_raw(b"N");
+                    pg.flush()?;
+                }
+            }
+            StartupPacket::GssEncRequest => {
+                // GSSAPI 加密未实现（TLS 不替代 GSSENC）
                 pg.write_raw(b"N");
                 pg.flush()?;
             }

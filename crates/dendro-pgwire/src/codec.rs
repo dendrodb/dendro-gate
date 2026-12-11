@@ -13,6 +13,7 @@
 use bytes::{BufMut, BytesMut};
 use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
+use std::sync::Arc;
 
 /// protocol 3.0（196608 = 3 << 16 | 0）
 pub const PROTOCOL_3_0: i32 = 196_608;
@@ -355,21 +356,134 @@ pub fn write_be_message(buf: &mut BytesMut, msg: &BeMessage) {
 // PgStream — 读写缓冲封装
 // ---------------------------------------------------------------------------
 
+/// 双向流抽象（明文 socket 或已升级的 TLS 流）。
+///
+/// `Box<dyn Read + Write>` 不会自动实现父 trait，因此 [`BoxedIo`] 手工
+/// 转发；`Send` 让连接可以整体移入工作线程。
+pub(crate) trait ReadWrite: Read + Write + Send {}
+impl<T: Read + Write + Send> ReadWrite for T {}
+
+/// `Box<dyn ReadWrite>` 上的 Read/Write 转发（trait object 不含父 trait 的 impl）。
+struct BoxedIo(Box<dyn ReadWrite + Send>);
+
+impl Read for BoxedIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.as_mut().read(buf)
+    }
+}
+
+impl Write for BoxedIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.as_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.as_mut().flush()
+    }
+}
+
+/// TLS 升级时把 `BufReader` 预读的字节前置回流的包装，保证已读字节不丢。
+///
+/// 正常客户端会等 'S' 后才发 ClientHello；但管线化/恶意客户端可能提前
+/// 发送，rustls 必须能看到这些字节，否则解读错误。
+struct PrefixedIo {
+    prefix: Vec<u8>,
+    pos: usize,
+    inner: Box<dyn ReadWrite + Send>,
+}
+
+impl Read for PrefixedIo {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos < self.prefix.len() {
+            let n = (self.prefix.len() - self.pos).min(buf.len());
+            buf[..n].copy_from_slice(&self.prefix[self.pos..self.pos + n]);
+            self.pos += n;
+            return Ok(n);
+        }
+        self.inner.as_mut().read(buf)
+    }
+}
+
+impl Write for PrefixedIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.inner.as_mut().write(buf)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.inner.as_mut().flush()
+    }
+}
+
+/// `upgrade_tls` 换出旧 reader 时的占位流（不会被实际读写）。
+struct NullIo;
+
+impl Read for NullIo {
+    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+        Ok(0)
+    }
+}
+
+impl Write for NullIo {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// 一条连接上的缓冲读写器。
 ///
 /// 读侧用 `BufReader`（阻塞 read_exact），写侧聚合到 `wbuf`，
 /// 由 `flush()` 一次性写出（对应协议中的 Flush/Sync 时机）。
-pub struct PgStream<T> {
-    r: BufReader<T>,
+///
+/// 底层流是 boxed trait object：SSLRequest 协商成功后
+/// [`PgStream::upgrade_tls`] 可以把明文流原位替换为 rustls 流，
+/// 而调用方持有的 `PgStream` 类型不变。
+pub struct PgStream {
+    r: BufReader<BoxedIo>,
     wbuf: BytesMut,
 }
 
-impl<T: Read + Write> PgStream<T> {
-    pub fn new(inner: T) -> Self {
+impl PgStream {
+    pub fn new(inner: impl Read + Write + Send + 'static) -> Self {
         Self {
-            r: BufReader::with_capacity(16 * 1024, inner),
+            r: BufReader::with_capacity(16 * 1024, BoxedIo(Box::new(inner))),
             wbuf: BytesMut::with_capacity(16 * 1024),
         }
+    }
+
+    /// 把底层流原位升级为 TLS（rustls 服务端）。
+    ///
+    /// 调用前必须已经写出并冲刷 SSLRequest 的原始 `'S'` 应答；这里会
+    /// 再次 `flush`（残留输出不允许进入 TLS 通道）。`BufReader` 已预读
+    /// 的字节通过 [`PrefixedIo`] 前置给 rustls，不会丢失。
+    ///
+    /// 握手本身是惰性的：第一次读/写时才执行，失败以 `io::Error`
+    /// 返回（不 panic）。
+    pub fn upgrade_tls(&mut self, config: Arc<rustls::ServerConfig>) -> io::Result<()> {
+        self.flush()?;
+        let buffered = self.r.buffer().to_vec();
+        let placeholder = BufReader::with_capacity(0, BoxedIo(Box::new(NullIo)));
+        let old = std::mem::replace(&mut self.r, placeholder);
+        let mut inner: Box<dyn ReadWrite + Send> = old.into_inner().0;
+        if !buffered.is_empty() {
+            inner = Box::new(PrefixedIo {
+                prefix: buffered,
+                pos: 0,
+                inner,
+            });
+        }
+        let conn = rustls::ServerConnection::new(config).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("TLS server config rejected: {e}"),
+            )
+        })?;
+        let tls = rustls::StreamOwned::new(conn, BoxedIo(inner));
+        self.r = BufReader::with_capacity(16 * 1024, BoxedIo(Box::new(tls)));
+        Ok(())
     }
 
     /// 读一个字节；干净 EOF（消息边界处）返回 None
@@ -970,5 +1084,20 @@ mod tests {
             &buf[..],
             &[b't', 0, 0, 0, 14, 0, 2, 0, 0, 0, 23, 0, 0, 0, 20]
         );
+    }
+
+    #[test]
+    fn tls_upgrade_prefix_is_replayed_before_inner_stream() {
+        // SSLRequest 之后客户端可能已管线化 TLS 字节；upgrade_tls 必须先把
+        // BufReader 预读的字节喂给 rustls，再继续读底层流。
+        let inner: Box<dyn ReadWrite + Send> = Box::new(Cursor::new(b"world".to_vec()));
+        let mut io = PrefixedIo {
+            prefix: b"hello ".to_vec(),
+            pos: 0,
+            inner,
+        };
+        let mut out = Vec::new();
+        io.read_to_end(&mut out).unwrap();
+        assert_eq!(out, b"hello world");
     }
 }

@@ -1,0 +1,60 @@
+//! TLS 服务端配置构建（rustls + ring）。
+//!
+//! 只负责「PEM 证书/私钥 → `rustls::ServerConfig`」，不绑定任何文件布局或
+//! 证书轮换策略；上层装配决定从哪里加载、何时重建 `PgConfig`。
+//!
+//! 当前范围：单向 TLS（服务端证书）。客户端证书（mTLS）、SNI 多证书选择与
+//! 热轮换未实现（见 ARCH-TODO SA3）。
+
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::sync::Arc;
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::ServerConfig;
+
+fn invalid(msg: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, msg.into())
+}
+
+/// 从 PEM 字节构建 TLS 服务端配置（证书链 + 私钥）。
+///
+/// 证书链按文件顺序下发（叶子在前）；私钥支持 PKCS#8 / PKCS#1 / SEC1。
+/// 配置里未启用客户端证书验证。
+pub fn server_config_from_pem(cert_pem: &[u8], key_pem: &[u8]) -> io::Result<Arc<ServerConfig>> {
+    let certs = rustls_pemfile::certs(&mut &cert_pem[..])
+        .collect::<Result<Vec<CertificateDer<'static>>, io::Error>>()?;
+    if certs.is_empty() {
+        return Err(invalid("TLS cert PEM contains no certificates"));
+    }
+    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &key_pem[..])?
+        .ok_or_else(|| invalid("TLS key PEM contains no private key"))?;
+    let config = ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(certs, key)
+        .map_err(|e| invalid(format!("invalid TLS certificate/key pair: {e}")))?;
+    Ok(Arc::new(config))
+}
+
+/// 从 PEM 文件路径构建 TLS 服务端配置（[`server_config_from_pem`] 的文件版）。
+pub fn server_config_from_pem_files(
+    cert_path: impl AsRef<Path>,
+    key_path: impl AsRef<Path>,
+) -> io::Result<Arc<ServerConfig>> {
+    let cert_path = cert_path.as_ref();
+    let key_path = key_path.as_ref();
+    let cert_pem = fs::read(cert_path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("read TLS cert {}: {e}", cert_path.display()),
+        )
+    })?;
+    let key_pem = fs::read(key_path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("read TLS key {}: {e}", key_path.display()),
+        )
+    })?;
+    server_config_from_pem(&cert_pem, &key_pem)
+}

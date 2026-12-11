@@ -19,9 +19,13 @@
   - 验收：大结果集/慢客户端测试。
 
 - [ ] **SA3 TLS 终止与身份边界**
-  - 现状：SslRequest 回 N；认证是 trust/cleartext 配置。
-  - 方向：TLS 终止位置（gateway vs caller）、证书轮换、与 OIDC/SCRAM 的组合。
-  - 验收：TLS+认证+查询端到端；配置文档。
+  - 现状（2026-12-12）：wire 层可选 TLS 已落地（rustls + ring）——配置
+    `PgConfig.tls` 时 SSLRequest 回 `'S'` 并在同一流上原位升级，否则保持 `'N'`；
+    PEM→`ServerConfig` helper 见 `dendro-pgwire::tls`。当前是单向 TLS、单证书。
+  - 未决：TLS 终止位置（gateway vs caller）、SNI 多证书、客户端证书（mTLS）、
+    证书热轮换/重载、与 OIDC/SCRAM 的组合；认证仍是 trust/cleartext 配置。
+  - 验收：TLS+认证+查询端到端（已覆盖 rustls 客户端 over UnixStream，
+    见 TODO SQ2）；psql/JDBC 冒烟与配置文档待补。
 
 - [ ] **SA4 多租户与资源治理**
   - 现状：`ConnGuard` 仅连接数；配额/审计/metrics/SLO 未闭环。

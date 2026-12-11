@@ -91,8 +91,8 @@ pub(crate) enum Flow {
     Close,
 }
 
-pub(crate) fn handle_message<T: io::Read + io::Write>(
-    pg: &mut PgStream<T>,
+pub(crate) fn handle_message(
+    pg: &mut PgStream,
     sess: &mut dyn WireSession,
     st: &mut ExtendedState,
     msg: FeMessage,

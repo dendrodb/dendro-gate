@@ -15,9 +15,17 @@
   - 验收：一个真实 `WireSession` 适配（执行/事务/catalog/参数绑定），
     psql/JDBC 基本 CRUD 端到端测试。
 
-- [ ] **SQ2 TLS 升级**
-  - 现状：`startup.rs` 对 SslRequest 直接回 `'N'`，无 TLS 握手。
-  - 验收：回 `'S'` 后升级 TLS，再走 startup/认证；TLS+查询集成测试。
+- [x] **SQ2 TLS 升级（可选，rustls/ring）**
+  - 完成（2026-12-12）：`PgConfig.tls: Option<Arc<rustls::ServerConfig>>`（默认 None）；
+    配置后 SSLRequest 回 `'S'` 并用 `PgStream::upgrade_tls` 原位升级 TLS，
+    随后 StartupMessage/认证/Query 走 TLS；未配置时保持原 `'N'` 行为。
+    `dendro_pgwire::tls::server_config_from_pem{,_files}` 从 PEM 构建配置。
+    测试见 `crates/dendro-pgwire/tests/tls.rs`（SSLRequest→TLS→startup→简单 Query
+    取回一行；握手垃圾字节失败不 panic；PEM 文件 helper）。
+  - 已知缺口（**不宣称客户端兼容**）：只验证了 rustls 客户端 over UnixStream，
+    未做 psql/libpq/JDBC 冒烟；无客户端证书（mTLS）、SNI 多证书选择、证书热轮换；
+    GSSENC 仍回 `'N'`；TLS 与 SCRAM/OIDC 组合未做（见 ARCH-TODO SA3）。
+  - 验收（剩余）：真实驱动 TLS 冒烟 + 证书轮换/多租户 SNI 方案。
 
 - [ ] **SQ3 PortalSuspended / 流式结果**
   - 进度（2026-12-12）：wire 级 PortalSuspended 已落地——`BeMessage::PortalSuspended`
