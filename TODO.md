@@ -251,3 +251,7 @@
 
 - [x] **SQ24 MySQL DECIMAL 参数**
   - 完成（2026-12-12）：DECIMAL/NEWDECIMAL 参数按 lenenc 文本解码为 Utf8（保留精度）。
+
+- [x] **SQ25 事务状态 wire e2e**
+  - 完成（2026-12-12）：PG ReadyForQuery 与 MySQL OK status flags 随 WireSession
+    txn_status 在 BEGIN/COMMIT 间切换（`transaction_status.rs` 各 1 例）。
