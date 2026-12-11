@@ -1,4 +1,6 @@
-# TODO — dendro-sql（SQL 网关前端 + wire protocol）
+# TODO — dendro-gate（SQL 网关前端 + wire protocol）
+
+> 仓库名 `dendro-gate`；crate 名暂保留 `dendro-sql`。
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）
 - 边界：本仓负责 wire protocol（pgwire/mywire）与 SQL 前端；spec 见
@@ -58,10 +60,10 @@
 
 ## 新方向（2026-12-11）
 
-- [ ] **SQ12 Level 1：未改写语句原文回放**
-  - 目标：SQL→IR→SQL 的第一层要求“还原 SQL 完全一致”；对未改写语句直接回放原文
-    （依赖 dendro-parse 提供 source span/原文），L2 前不做规范化打印。
-  - 验收：语句级字节一致测试（含空白/注释）；改写语句 canonical 一致。
+- [ ] **SQ12 Level 1：SQL→IR→SQL canonical 一致**
+  - 目标：归一化空白/注释后语句完全一致；未改写语句可回放原文（依赖 dendro-parse
+    提供 source span），但不要求字节级一致。
+  - 验收：canonical roundtrip 测试；改写语句结构等价。
 
 - [ ] **SQ13 wire 参考实现对齐**
   - 参考：`~/src.db/materialize/src/pgwire`、`~/src.db/readonly.refer/postgresql`、
@@ -70,6 +72,6 @@
   - 用途：补齐 TLS/PortalSuspended/cancel/事务状态/错误诊断的协议细节与测试用例；
     不直接复制实现。
 
-- [ ] **SQ14 仓名决策（dendro-sql → ?）**
+- [ ] **SQ14 仓名决策（dendro-gate → ?）**
   - 候选：`dendro-gate` / `sqlgate` / `sqlwg`；需用户确认后改 GitHub 仓名与本地面向。
   - 验收：名称 ADR + remote/文档/CI 更新。

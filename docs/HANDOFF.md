@@ -1,4 +1,4 @@
-# HANDOFF：dendro-sql 后续工作（网关前端）
+# HANDOFF：dendro-gate 后续工作（网关前端）
 
 > 本文是接手 agent 的**唯一交接面**。配合 `README.md`（定位）与 `docs/DESIGN-catalog-statement-ir.md`
 > （ADR §8 架构定案 + G0-G5 里程碑）。测试即验收：`cargo test` 全绿是基线，基线漂移 = 行为
@@ -11,7 +11,7 @@
 1. **上下文装载**：禁止整读大文件（`grammar/*/` 语法源、`tables_gen.rs`、`plans.ir` 大
    golden）——`grep -n` 定位 + `sed -n 'A,Bp'` 窗口读；工具输出一律 `| head/tail/wc` 收口；
    禁止把表数组/全量 AST 文本贴进对话。
-2. **构建**：只做 `cargo test -p dendro-sql` / `cargo check -p dendro-sql`；**禁止
+2. **构建**：只做 `cargo test -p dendro-gate` / `cargo check -p dendro-gate`；**禁止
    workspace 级构建**；`CARGO_BUILD_JOBS=1`；tmpfs 满（/tmp 97%）时用
    `CARGO_TARGET_DIR=$HOME/.cache/<名>`；每条 bash 包 `bash -c 'ulimit -v 1048576; …'`
    （1G，KB）。被 1G 卡死的步骤记入本文件"阻塞账"，不许擅自抬上限。
@@ -21,7 +21,7 @@
 ## 状态快照（2026-11-29）
 
 - **S0a/S0b（C1 wire 迁入）**：`src/wire.rs` 下沉 + `crates/dendro-pgwire` / `crates/dendro-mywire`
-  搬入 workspace（依赖 dendro-sql，不依赖 dendro-core）。验证：`cargo test -p dendro-sql` 182 绿、
+  搬入 workspace（依赖 dendro-gate，不依赖 dendro-core）。验证：`cargo test -p dendro-gate` 182 绿、
   `-p dendro-pgwire` 34、`-p dendro-mywire` 15。**剩余**（monorepo `dendro-core` re-export/impl、
   `dendro-server` 适配、删除原 crate、WS9、`tokio_pg` 集成测试）见 `docs/DEVIATIONS.md` D-1。
 - 上游 pin：dendro-ir `df62217`、dendro-parse `45cb651`（parse main 已到 `2b30e97`，pin 未动）。
@@ -29,7 +29,7 @@
 
 
 ```
-dendro-parse (git rev 钉) ──→ dendro-sql ←── dendro-ir (git rev 钉)
+dendro-parse (git rev 钉) ──→ dendro-gate ←── dendro-ir (git rev 钉)
                                    │
                                    ▼
                         dendro monorepo (core 消费方，现为 path 依赖；cutover 见 WS9)
@@ -79,7 +79,7 @@ dendro-parse (git rev 钉) ──→ dendro-sql ←── dendro-ir (git rev 钉
 dendro-core 迁入（Phase 2 收尾，依赖 core 侧统计源适配）
 
 ### WS9 工程面
-- 纯度 CI 门禁：`cargo tree -p dendro-sql` 不含 engine/objstore/metrics（deny 清单）
+- 纯度 CI 门禁：`cargo tree -p dendro-gate` 不含 engine/objstore/metrics（deny 清单）
 - serde 稳定面冻结 + semver（REQ R5；错误码/访问裁决/required_privs 是承诺面）
 - **dendro monorepo cutover**：根 Cargo.toml + core 的 Cargo.toml 换 git 依赖并删三
   crate——等 monorepo 侧用户 WIP 落定后做（当前用户工作区有未提交 core WIP，勿碰）
@@ -95,7 +95,7 @@ dendro-core 迁入（Phase 2 收尾，依赖 core 侧统计源适配）
 ## 给调度方的启动提示词模板
 
 ```
-接手 github.com/coreseekdev/dendro-sql（clone 后在 main 上工作）。
+接手 github.com/coreseekdev/dendro-gate（clone 后在 main 上工作）。
 先读 docs/HANDOFF.md（唯一交接面，含 1G 内存纪律——上游两次 OOM 对策，逐条强制），
 再读 docs/DESIGN-catalog-statement-ir.md §8 与 README。
 基线验证：cargo test 全绿（当前 66）。按 HANDOFF 工作流队列从 WS 序号最小且未被
@@ -104,10 +104,10 @@ dendro-core 迁入（Phase 2 收尾，依赖 core 侧统计源适配）
 
 ## 阻塞账
 
-- **[2026-11-28 · 本环境]** `bash -c 'ulimit -v 1048576; … cargo test -p dendro-sql'`（1G 虚拟内存）
+- **[2026-11-28 · 本环境]** `bash -c 'ulimit -v 1048576; … cargo test -p dendro-gate'`（1G 虚拟内存）
   编译 `sqlparser v0.62.0` 时 `memory allocation of 104272 bytes failed`（SIGABRT），
   加 `-Cdebuginfo=0` 仍败；本机 8G 物理内存、无 tmpfs 压力。未擅自抬上限。
   降级记录：**去掉 `ulimit -v` 外层后**（仍 `CARGO_BUILD_JOBS=1` + 独立
-  `CARGO_TARGET_DIR=$HOME/.cache/dendro-sql`）`cargo test -p dendro-sql` **全绿 177**，
+  `CARGO_TARGET_DIR=$HOME/.cache/dendro-gate`）`cargo test -p dendro-gate` **全绿 177**，
   与本文件所记 66 基线不符——repo 实际含 sqlite_frontend/ssa_* 等更多集成测试，以 `cargo test` 实测为准。
   待运行环境核实后恢复 1G 外层。

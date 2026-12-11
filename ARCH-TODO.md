@@ -1,4 +1,6 @@
-# ARCH-TODO — dendro-sql
+# ARCH-TODO — dendro-gate
+
+> 仓库名 `dendro-gate`；crate 名暂保留 `dendro-sql`。
 
 - 基线：`main` @ `13fd549`（2026-12-11）
 - 一般问题见 [TODO.md](TODO.md)
@@ -30,6 +32,6 @@
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**
-  - 现状：`dendro-sql` 同时含 SQL 前端与 wire；名字无法表达“gateway”定位。
+  - 现状：`dendro-gate` 同时含 SQL 前端与 wire；名字无法表达“gateway”定位。
   - 方向：确认新名（dendro-gate/sqlgate/sqlwg），并固定“wire+frontend gateway”边界。
   - 验收：ADR + 全仓引用更新。
