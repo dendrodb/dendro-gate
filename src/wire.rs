@@ -271,7 +271,7 @@ impl ConnGuard {
         if self.max == 0 {
             return Ok(());
         }
-        match self.cur.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+        match self.cur.try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
             (c < self.max).then_some(c + 1)
         }) {
             Ok(_) => Ok(()),
@@ -286,7 +286,7 @@ impl ConnGuard {
     }
 
     pub fn exit(&self) {
-        let _ = self.cur.fetch_update(Ordering::AcqRel, Ordering::Acquire, |c| {
+        let _ = self.cur.try_update(Ordering::AcqRel, Ordering::Acquire, |c| {
             (c > 0).then_some(c - 1)
         });
     }

@@ -217,7 +217,6 @@ pub fn plan_to_sql(p: &Plan) -> UResult {
     let from = match cur {
         // 无 FROM 常量输入：SQL 省略 FROM（`SELECT 1`），而非渲染派生表。
         Plan::Values => String::new(),
-        Plan::Values => return Err(Unsupported("Values（无 FROM 常量输入）".into())),
         Plan::Scan {
             table,
             alias,

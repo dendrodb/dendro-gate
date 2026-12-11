@@ -182,7 +182,7 @@ fn handshake_response(token: &[u8], with_ssl: bool) -> Vec<u8> {
 }
 
 fn spawn(cfg: MyConfig) -> (UnixStream, thread::JoinHandle<std::io::Result<()>>) {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (client, server) = UnixStream::pair().expect("pair");
     client
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
