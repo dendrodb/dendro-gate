@@ -2,8 +2,9 @@
 //!
 //! 无 psql 的环境（如精简 CI 镜像未装 postgresql-client）跳过，不视为失败。
 
+use std::io::Write;
 use std::net::TcpListener;
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use dendro_pgwire::{serve_listener, PgConfig};
 use dendro_sql::wire::{
@@ -11,7 +12,10 @@ use dendro_sql::wire::{
 };
 use dendro_sql::SqlError;
 
-struct Mock;
+#[derive(Default)]
+struct Mock {
+    last_sql: String,
+}
 
 impl WireSession for Mock {
     fn exec(&mut self, sql: &str) -> WireResult<Vec<Output>> {
@@ -39,50 +43,63 @@ impl WireSession for Mock {
             }])
         }
     }
-    fn prepare(&mut self, _name: &str, _sql: &str, _hint: &[ColType]) -> WireResult<PrepareMeta> {
-        Err(SqlError::new("08S01", "not used"))
+    fn prepare(&mut self, _name: &str, sql: &str, _hint: &[ColType]) -> WireResult<PrepareMeta> {
+        self.last_sql = sql.to_string();
+        let count = sql.matches('$').count();
+        Ok(PrepareMeta {
+            param_types: vec![ColType::Int32; count],
+            result_columns: vec![ColumnMeta {
+                name: "?column?".into(),
+                ty: ColType::Int32,
+            }],
+        })
     }
-    fn exec_prepared(&mut self, _name: &str, _params: &[SqlValue]) -> WireResult<Output> {
-        Err(SqlError::new("08S01", "not used"))
+    fn exec_prepared(&mut self, _name: &str, params: &[SqlValue]) -> WireResult<Output> {
+        let value = params.first().cloned().ok_or_else(|| {
+            SqlError::new("08P01", "exec_prepared without parameters")
+        })?;
+        Ok(Output::Rows(RecordSet {
+            columns: vec![ColumnMeta {
+                name: "?column?".into(),
+                ty: ColType::Int32,
+            }],
+            rows: vec![vec![value]],
+        }))
     }
     fn close_prepared(&mut self, _name: &str) {}
     fn reset(&mut self) {}
 }
 
-#[test]
-fn psql_runs_a_simple_query_over_tcp() {
-    if Command::new("psql")
+fn have_psql() -> bool {
+    Command::new("psql")
         .arg("--version")
         .output()
-        .map(|o| !o.status.success())
-        .unwrap_or(true)
-    {
-        eprintln!("psql not installed; skipping driver smoke");
-        return;
-    }
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
 
+/// 启动 mock 服务端，返回连接参数。
+fn spawn_server() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     std::thread::spawn(move || {
         let _ = serve_listener(listener, PgConfig::trust(), std::sync::Arc::new(|| {
-            Box::new(Mock) as Box<dyn WireSession>
+            Box::new(Mock::default()) as Box<dyn WireSession>
         }));
     });
+    format!("host=127.0.0.1 port={} user=alice dbname=app", addr.port())
+}
 
+#[test]
+fn psql_runs_a_simple_query_over_tcp() {
+    if !have_psql() {
+        eprintln!("psql not installed; skipping driver smoke");
+        return;
+    }
+    let conn = spawn_server();
     let out = Command::new("psql")
         .env("PGCONNECT_TIMEOUT", "5")
-        .args([
-            "-h",
-            "127.0.0.1",
-            "-p",
-            &addr.port().to_string(),
-            "-U",
-            "alice",
-            "-d",
-            "app",
-            "-Atc",
-            "select 1",
-        ])
+        .args([&conn, "-Atc", "select 1"])
         .output()
         .expect("run psql");
     assert!(
@@ -91,4 +108,35 @@ fn psql_runs_a_simple_query_over_tcp() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+
+/// psql 17 的 `\bind` 走 Parse/Bind/Execute 扩展协议。
+#[test]
+fn psql_extended_protocol_binds_a_parameter() {
+    if !have_psql() {
+        eprintln!("psql not installed; skipping driver smoke");
+        return;
+    }
+    let conn = spawn_server();
+    let mut child = Command::new("psql")
+        .env("PGCONNECT_TIMEOUT", "5")
+        .args([&conn, "-At"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn psql");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin")
+        .write_all(b"SELECT $1::int \\bind 42 \\g\n")
+        .expect("write script");
+    let out = child.wait_with_output().expect("psql output");
+    assert!(
+        out.status.success(),
+        "psql failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
 }
