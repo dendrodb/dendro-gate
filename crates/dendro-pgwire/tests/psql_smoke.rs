@@ -6,11 +6,49 @@ use std::io::Write;
 use std::net::TcpListener;
 use std::process::{Command, Stdio};
 
+use dendro_pgwire::tls::server_config_from_pem_files;
 use dendro_pgwire::{serve_listener, PgConfig};
 use dendro_sql::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 use dendro_sql::SqlError;
+
+const CA_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIBpTCCAUugAwIBAgIUOljbCDBOCX/G0azg0QSM17SO1CgwCgYIKoZIzj0EAwIw
+IDEeMBwGA1UEAwwVZGVuZHJvLXBnd2lyZS10ZXN0LWNhMB4XDTI2MTIxMTE5NTg0
+MVoXDTQ2MTIwNjE5NTg0MVowIDEeMBwGA1UEAwwVZGVuZHJvLXBnd2lyZS10ZXN0
+LWNhMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEHpl9QLnOlrGMMch5DR/trOcL
+RKT1ElzpE78qmCENOkBPfcLgcyNh8x4e0vC3+J6LvaY3SvG2O40JrUkC6z+jxKNj
+MGEwHQYDVR0OBBYEFLrYIt4wgBobFKLNuu0RTx84Jh9gMB8GA1UdIwQYMBaAFLrY
+It4wgBobFKLNuu0RTx84Jh9gMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQD
+AgEGMAoGCCqGSM49BAMCA0gAMEUCIQDXyXhfIm9sHwJmaRyOpC3kGLTS6VZ/8OEp
+rrL3qIvQ0gIgTy3NdnJ+tu3OgScroWctaxmplhFnMDsVRwR3N/RdKc8=
+-----END CERTIFICATE-----
+"#;
+
+/// leaf 证书（CN/SAN = localhost, 127.0.0.1，由 CA 签发）。
+const SERVER_CERT_PEM: &str = r#"-----BEGIN CERTIFICATE-----
+MIIBxjCCAWygAwIBAgIUHQGqDI3l5jlvo1J/4V3bmYl0M4gwCgYIKoZIzj0EAwIw
+IDEeMBwGA1UEAwwVZGVuZHJvLXBnd2lyZS10ZXN0LWNhMB4XDTI2MTIxMTE5NTg0
+MVoXDTQ2MTIwNjE5NTg0MVowFDESMBAGA1UEAwwJbG9jYWxob3N0MFkwEwYHKoZI
+zj0CAQYIKoZIzj0DAQcDQgAEnPedkwTHC5EiM9stwX/iv8M+9MU6FgYzq/vpKd60
+D+nMU/NysyimWIh1B4wXPzBrXbaQVrOOI2R/ZZbL02g/aaOBjzCBjDAJBgNVHRME
+AjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAaBgNVHREE
+EzARgglsb2NhbGhvc3SHBH8AAAEwHQYDVR0OBBYEFMEzhBgOgp7JE9AqrIgNnEyv
+aP9MMB8GA1UdIwQYMBaAFLrYIt4wgBobFKLNuu0RTx84Jh9gMAoGCCqGSM49BAMC
+A0gAMEUCICASxGknttTxGsAGuaEvy4fgMeMXBuKzmz6wOARa/hlLAiEAluGht7iY
+RaKFHpMfb5AwG2H16ZSOmixekFEHxYqJf5Y=
+-----END CERTIFICATE-----
+"#;
+
+/// leaf 私钥（PKCS#8，仅测试用）。
+const SERVER_KEY_PEM: &str = r#"-----BEGIN PRIVATE KEY-----
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgKxTcyAUH8mpw/q4X
+zJ4varB4Hgcig0jW9zYzLScw+buhRANCAASc952TBMcLkSIz2y3Bf+K/wz70xToW
+BjOr++kp3rQP6cxT83KzKKZYiHUHjBc/MGtdtpBWs44jZH9llsvTaD9p
+-----END PRIVATE KEY-----
+"#;
+
 
 #[derive(Default)]
 struct Mock {
@@ -164,6 +202,46 @@ fn psql_authenticates_with_cleartext_password() {
     assert!(
         out.status.success(),
         "psql auth failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
+}
+
+fn write_tls_files() -> (std::path::PathBuf, std::path::PathBuf, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("dendro-psql-tls-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("tls dir");
+    let ca = dir.join("ca.crt");
+    let cert = dir.join("server.crt");
+    let key = dir.join("server.key");
+    std::fs::write(&ca, CA_PEM).expect("ca");
+    std::fs::write(&cert, SERVER_CERT_PEM).expect("cert");
+    std::fs::write(&key, SERVER_KEY_PEM).expect("key");
+    (ca, cert, key)
+}
+
+/// libpq `sslmode=verify-full`：SSLRequest → 原地 TLS → startup。
+#[test]
+fn psql_connects_over_tls() {
+    if !have_psql() {
+        eprintln!("psql not installed; skipping driver smoke");
+        return;
+    }
+    let (ca, cert, key) = write_tls_files();
+    let mut cfg = PgConfig::trust();
+    cfg.tls = Some(server_config_from_pem_files(&cert, &key).expect("server tls config"));
+    let base = spawn_server(cfg);
+    let conn = format!(
+        "{base} sslmode=verify-full sslrootcert={}",
+        ca.display()
+    );
+    let out = Command::new("psql")
+        .env("PGCONNECT_TIMEOUT", "5")
+        .args([&conn, "-Atc", "select 1"])
+        .output()
+        .expect("run psql");
+    assert!(
+        out.status.success(),
+        "psql tls failed: {}",
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
