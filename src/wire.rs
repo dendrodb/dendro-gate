@@ -355,6 +355,10 @@ pub trait WireSession: Send {
     /// 关闭预编译。
     fn close_prepared(&mut self, name: &str);
 
+    /// 重置会话状态（COM_RESET_CONNECTION）：关闭预编译后调用。
+    /// 实现方应清空变量/临时表并回滚未提交事务；默认 no-op 供 mock。
+    fn reset(&mut self) {}
+
     /// ReadyForQuery 事务状态：`b'I'` 空闲 / `b'T'` 事务中 / `b'E'` 失败事务。
     fn txn_status(&self) -> u8 {
         b'I'

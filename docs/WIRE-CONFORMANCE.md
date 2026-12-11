@@ -38,7 +38,8 @@
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_codec.rs`、`stateful_fuzz.rs` |
 | DECIMAL 结果列、unsigned BIGINT、FOR_UPDATE/SCROLLABLE 游标 | v1 范围外/显式拒绝 | ADR-003；TODO SQ21/SQ24 |
 | 真实引擎 WireSession / mysql-client 冒烟 | **未完成** | 依赖 engine 适配 |
-| COM_RESET_CONNECTION / COM_CHANGE_USER | 未实现 | 候选 |
+| COM_RESET_CONNECTION | 完成（关闭语句 + 交还引擎 reset） | `tests/e2e.rs::reset_connection_acknowledges_and_resets_session` |
+| COM_CHANGE_USER | 未实现 | 候选 |
 
 ## 结论
 

@@ -1,8 +1,8 @@
 //! 命令分发与结果集编码 — SPEC 06 §3「命令 / COM_QUERY / 预编译语句」。
 //!
 //! 命令矩阵：COM_QUIT / COM_INIT_DB / COM_QUERY / COM_FIELD_LIST / COM_STATISTICS /
-//! COM_PING；预编译语句 COM_STMT_PREPARE / EXECUTE / CLOSE / RESET /
-//! SEND_LONG_DATA / FETCH；其余未知命令 → ERR 1047 "08S01"。
+//! COM_PING / COM_RESET_CONNECTION；预编译语句 COM_STMT_PREPARE / EXECUTE /
+//! CLOSE / RESET / SEND_LONG_DATA / FETCH；其余未知命令 → ERR 1047 "08S01"。
 //!
 //! COM_QUERY：整段 SQL 交给 `sess.exec()`（多语句切分在引擎内，SPEC 10 §6；
 //! CLIENT_MULTI_STATEMENTS 下客户端也是逐条发 COM_QUERY）。多个 Output 时
@@ -51,6 +51,7 @@ const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
 const COM_STMT_CLOSE: u8 = 0x19;
 const COM_STMT_RESET: u8 = 0x1a;
 const COM_STMT_FETCH: u8 = 0x1c;
+const COM_RESET_CONNECTION: u8 = 0x1f;
 
 const NULL_CELL: u8 = 0xFB;
 
@@ -111,6 +112,14 @@ pub fn dispatch<T: Read + Write>(
         COM_STMT_RESET => stmt_reset(io, sess, body, stmts)?,
         COM_STMT_SEND_LONG_DATA => stmt_send_long_data(io, body, stmts)?,
         COM_STMT_FETCH => stmt_fetch(io, sess, body, stmts)?,
+        COM_RESET_CONNECTION => {
+            // 会话重置：关闭全部预编译语句并交还引擎清空会话状态。
+            for (_, stmt) in stmts.take_all() {
+                sess.close_prepared(&stmt.name);
+            }
+            sess.reset();
+            io.write_packet(&ok_packet(0, 0, status(sess, false), None))?;
+        }
         _ => {
             io.write_packet(&err_packet(1047, "08S01", "unknown command"))?;
         }

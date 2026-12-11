@@ -2,6 +2,7 @@
 
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use dendro_mywire::auth::scramble_token;
@@ -13,6 +14,8 @@ use dendro_sql::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 use dendro_sql::SqlError;
+
+static RESETS: AtomicUsize = AtomicUsize::new(0);
 
 struct Mock {
     rows: usize,
@@ -42,6 +45,9 @@ impl WireSession for Mock {
         Err(SqlError::new("08S01", "not used"))
     }
     fn close_prepared(&mut self, _name: &str) {}
+    fn reset(&mut self) {
+        RESETS.fetch_add(1, Ordering::Relaxed);
+    }
     fn txn_status(&self) -> u8 {
         b'I'
     }
@@ -211,6 +217,26 @@ fn query_error_maps_to_err_packet() {
     write_packet(&mut client, 0, &[0x03, b's', b'e', b'l', b'e', b'c', b't']);
     let (_, err) = read_packet(&mut client);
     assert_eq!(err[0], 0xFF);
+    write_packet(&mut client, 0, &[0x01]);
+    worker.join().expect("worker");
+}
+
+#[test]
+fn reset_connection_acknowledges_and_resets_session() {
+    let before = RESETS.load(Ordering::Relaxed);
+    let (mut client, worker, ok) = connect(MyConfig::default(), None);
+    assert_eq!(ok.1[0], 0x00);
+
+    write_packet(&mut client, 0, &[0x1f]); // COM_RESET_CONNECTION
+    let (seq, ack) = read_packet(&mut client);
+    assert_eq!(seq, 1);
+    assert_eq!(ack[0], 0x00, "OK packet");
+    assert_eq!(
+        RESETS.load(Ordering::Relaxed),
+        before + 1,
+        "session reset must be forwarded to the engine"
+    );
+
     write_packet(&mut client, 0, &[0x01]);
     worker.join().expect("worker");
 }

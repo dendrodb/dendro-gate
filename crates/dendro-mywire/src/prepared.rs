@@ -202,6 +202,11 @@ impl PreparedTable {
         self.stmts.remove(&id)
     }
 
+    /// 取走全部语句（COM_RESET_CONNECTION）；id 计数保留，不复用旧 id。
+    pub fn take_all(&mut self) -> Vec<(u32, PreparedStmt)> {
+        std::mem::take(&mut self.stmts).into_iter().collect()
+    }
+
     pub fn len(&self) -> usize {
         self.stmts.len()
     }
@@ -654,6 +659,19 @@ mod tests {
     }
 
     #[test]
+    fn take_all_drains_statements_without_reusing_ids() {
+        let mut t = PreparedTable::new();
+        let a = t.alloc_id();
+        t.insert(a, PreparedStmt::new("a".into(), vec![], vec![]));
+        let b = t.alloc_id();
+        t.insert(b, PreparedStmt::new("b".into(), vec![], vec![]));
+        let taken = t.take_all();
+        assert_eq!(taken.len(), 2);
+        assert!(t.is_empty());
+        assert_eq!(t.alloc_id(), 3, "reset keeps the id counter");
+    }
+
+    #[test]
     fn reset_clears_bound_types_long_data_and_cursor() {
         let mut stmt = PreparedStmt::new("p".into(), vec![ColType::Utf8], vec![]);
         stmt.bound_types = vec![BoundParam {
@@ -815,12 +833,24 @@ mod tests {
     fn rejects_unsupported_wire_type() {
         let mut t = table_with_stmt(vec![ColType::Int32], vec![]);
         let stmt = t.get_mut(1).unwrap();
-        let buf = [0u8, 1, 0xF6, 0]; // NEWDECIMAL，无值
+        let buf = [0u8, 1, 0x10, 0]; // BIT + flags，未支持的 wire 类型
         let mut r = Reader::new(&buf);
         assert!(matches!(
             read_execute_params(&mut r, stmt),
             Err(ParamError::Unsupported(_))
         ));
+    }
+
+    #[test]
+    fn newdecimal_parameter_decodes_as_text() {
+        let mut t = table_with_stmt(vec![ColType::Int32], vec![]);
+        let stmt = t.get_mut(1).unwrap();
+        let buf = [0u8, 1, 0xF6, 0, 3, b'1', b'2', b'3'];
+        let mut r = Reader::new(&buf);
+        assert_eq!(
+            read_execute_params(&mut r, stmt),
+            Ok(vec![SqlValue::Utf8("123".into())])
+        );
     }
 
     #[test]
