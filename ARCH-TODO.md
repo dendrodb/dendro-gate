@@ -28,3 +28,8 @@
   - 现状：PG/MySQL 各自 wire crate，共享 `WireSession`；方言/错误/类型映射分散。
   - 方向：统一能力表与兼容矩阵；错误码/类型映射单一事实源。
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
+
+- [ ] **SA6 命名与职责命名学**
+  - 现状：`dendro-sql` 同时含 SQL 前端与 wire；名字无法表达“gateway”定位。
+  - 方向：确认新名（dendro-gate/sqlgate/sqlwg），并固定“wire+frontend gateway”边界。
+  - 验收：ADR + 全仓引用更新。

@@ -55,3 +55,21 @@
 - [ ] **SQ11 版本与 conformance**
   - 现状：dendro-ir/dendro-parse 均以 git rev 钉住且落后；无 AST/IR/wire 版本矩阵。
   - 验收：升级 SOP + 三方 conformance CI。
+
+## 新方向（2026-12-11）
+
+- [ ] **SQ12 Level 1：未改写语句原文回放**
+  - 目标：SQL→IR→SQL 的第一层要求“还原 SQL 完全一致”；对未改写语句直接回放原文
+    （依赖 dendro-parse 提供 source span/原文），L2 前不做规范化打印。
+  - 验收：语句级字节一致测试（含空白/注释）；改写语句 canonical 一致。
+
+- [ ] **SQ13 wire 参考实现对齐**
+  - 参考：`~/src.db/materialize/src/pgwire`、`~/src.db/readonly.refer/postgresql`、
+    `~/src.db/readonly.refer/doltgresql`、`~/src.db/readonly.refer/neon`、
+    `~/src.db/readonly.refer/turso/postgres`、`~/src.db/dendro.bak/crates/dendro-pgwire`。
+  - 用途：补齐 TLS/PortalSuspended/cancel/事务状态/错误诊断的协议细节与测试用例；
+    不直接复制实现。
+
+- [ ] **SQ14 仓名决策（dendro-sql → ?）**
+  - 候选：`dendro-gate` / `sqlgate` / `sqlwg`；需用户确认后改 GitHub 仓名与本地面向。
+  - 验收：名称 ADR + remote/文档/CI 更新。
