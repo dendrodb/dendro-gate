@@ -259,3 +259,7 @@
 - [x] **SQ26 COPY/LISTEN/NOTIFY 显式拒绝**
   - 完成（2026-12-12）：simple Query 与 extended Parse 均在任何引擎调用前返回 0A000；
     E2E 断言 exec/prepare 零调用。
+
+- [x] **SQ27 wire 状态机 fuzz**
+  - 完成（2026-12-12）：PG/MySQL 各 200 组随机合法帧序列驱动 `handle_connection`，
+    断言服务端线程不 panic（协议错误导致的关闭/IO 错误可接受）。
