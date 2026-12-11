@@ -27,8 +27,10 @@
     32B SSLRequest 后无文本应答字节、直接原位升级，否则保持 ERR 1043。
     PEM→`ServerConfig` helper 见 `dendro-pgwire::tls` 与 `dendro-mywire::tls`。
     当前是单向 TLS、单证书。
-  - 未决：TLS 终止位置（gateway vs caller）、SNI 多证书、客户端证书（mTLS）、
-    证书热轮换/重载、与 OIDC/SCRAM 的组合；认证仍是 trust/cleartext 配置。
+  - 范围（2026-12-12，dendro-ir ADR-003）：v1 仅服务端认证；SNI 多证书、
+    客户端证书（mTLS）、证书热轮换明确在 v1 范围外，不再是未决项。
+  - 未决：TLS 终止位置（gateway vs caller）、与 OIDC/SCRAM 的组合；
+    认证仍是 trust/cleartext 配置。
   - 验收：TLS+认证+查询端到端（PG 见 TODO SQ2，MySQL 见 TODO SQ19；均只覆盖
     rustls 客户端 over UnixStream）；psql/mysql client/JDBC 冒烟与配置文档待补。
 

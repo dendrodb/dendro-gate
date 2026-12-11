@@ -20,7 +20,7 @@
 | COPY / LISTEN / NOTIFY | 显式 0A000 拒绝 | `tests/unsupported_statements.rs` |
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_decoders.rs`、`stateful_fuzz.rs` |
 | 真实引擎 WireSession / psql/JDBC 冒烟 | **未完成** | 依赖 engine 适配 |
-| mTLS / SNI / 证书热轮换 | 未实现 | ARCH-TODO SA3 |
+| mTLS / SNI / 证书热轮换 | v1 范围外 | ADR-003（`dendro-ir/docs/ADR-003-wire-v1-scope.md`） |
 
 ## MySQL
 
@@ -36,7 +36,7 @@
 | 事务状态 status flags（IN_TRANS/AUTOCOMMIT） | 完成 | `tests/transaction_status.rs` |
 | 类型：int/float/string/blob 变体/date/datetime/timestamp/decimal 参数 | 完成（见限制） | `tests/prepared.rs`、`e2e.rs` |
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_codec.rs`、`stateful_fuzz.rs` |
-| DECIMAL 结果列、unsigned BIGINT、FOR_UPDATE/SCROLLABLE 游标 | 未实现/显式拒绝 | TODO SQ21/SQ24 |
+| DECIMAL 结果列、unsigned BIGINT、FOR_UPDATE/SCROLLABLE 游标 | v1 范围外/显式拒绝 | ADR-003；TODO SQ21/SQ24 |
 | 真实引擎 WireSession / mysql-client 冒烟 | **未完成** | 依赖 engine 适配 |
 | COM_RESET_CONNECTION / COM_CHANGE_USER | 未实现 | 候选 |
 
