@@ -79,15 +79,21 @@ fn have_psql() -> bool {
 }
 
 /// 启动 mock 服务端，返回连接参数。
-fn spawn_server() -> String {
+fn spawn_server(cfg: PgConfig) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let addr = listener.local_addr().expect("addr");
     std::thread::spawn(move || {
-        let _ = serve_listener(listener, PgConfig::trust(), std::sync::Arc::new(|| {
+        let _ = serve_listener(listener, cfg, std::sync::Arc::new(|| {
             Box::new(Mock::default()) as Box<dyn WireSession>
         }));
     });
     format!("host=127.0.0.1 port={} user=alice dbname=app", addr.port())
+}
+
+fn cleartext_cfg() -> PgConfig {
+    let mut cfg = PgConfig::trust();
+    cfg.password = Some("secret".into());
+    cfg
 }
 
 #[test]
@@ -96,7 +102,7 @@ fn psql_runs_a_simple_query_over_tcp() {
         eprintln!("psql not installed; skipping driver smoke");
         return;
     }
-    let conn = spawn_server();
+    let conn = spawn_server(PgConfig::trust());
     let out = Command::new("psql")
         .env("PGCONNECT_TIMEOUT", "5")
         .args([&conn, "-Atc", "select 1"])
@@ -117,7 +123,7 @@ fn psql_extended_protocol_binds_a_parameter() {
         eprintln!("psql not installed; skipping driver smoke");
         return;
     }
-    let conn = spawn_server();
+    let conn = spawn_server(PgConfig::trust());
     let mut child = Command::new("psql")
         .env("PGCONNECT_TIMEOUT", "5")
         .args([&conn, "-At"])
@@ -139,4 +145,26 @@ fn psql_extended_protocol_binds_a_parameter() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42");
+}
+
+/// libpq cleartext 密码认证（PGPASSWORD）。
+#[test]
+fn psql_authenticates_with_cleartext_password() {
+    if !have_psql() {
+        eprintln!("psql not installed; skipping driver smoke");
+        return;
+    }
+    let conn = spawn_server(cleartext_cfg());
+    let out = Command::new("psql")
+        .env("PGCONNECT_TIMEOUT", "5")
+        .env("PGPASSWORD", "secret")
+        .args([&conn, "-Atc", "select 1"])
+        .output()
+        .expect("run psql");
+    assert!(
+        out.status.success(),
+        "psql auth failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "1");
 }
