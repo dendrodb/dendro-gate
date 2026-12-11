@@ -53,3 +53,20 @@
   - 现状：`dendro-gate` 同时含 SQL 前端与 wire；名字无法表达“gateway”定位。
   - 方向：确认新名（dendro-gate/sqlgate/sqlwg），并固定“wire+frontend gateway”边界。
   - 验收：ADR + 全仓引用更新。
+
+- [ ] **SA7 取消与超时的引擎契约**
+  - 现状（2026-12-12）：wire 层 PG CancelRequest 已闭环（TODO SQ22）——
+    pid+secret 校验、仅执行中的语句可取消、token 一次性消费、空闲取消为
+    no-op、连接结束/错误/panic 由 RAII 注销、错误统一映射 57014。
+    但这只保证「取消请求被正确投递」；真正中断执行依赖引擎
+    （生产 `WireSession` 实现，在本仓之外）轮询 `cancel_token()`，
+    本仓目前只有 mock。`statement_timeout` / `idle_in_transaction_session_timeout`
+    没有实现；取消令牌也没有 deadline 语义（引擎无法区分「用户取消」与
+    「超时」，两者都应 57014 但 message 不同）。
+  - 方向：在 `WireSession` 契约（或会话工厂注入）里定义语句 deadline 与
+    取消轮询点；引擎执行循环按批轮询 token 并检查 deadline；错误 message
+    区分 `canceling statement due to user request` / `... due to statement
+    timeout`；多实例 gateway 需要 pid→后端节点路由才能跨实例取消。
+  - 验收：真实引擎长查询被 psql Ctrl-C / JDBC `Statement.cancel()` 中断；
+    statement_timeout 到期返回 57014；空闲取消与断开后迟到取消的回归测试
+    （wire 侧 `tests/cancel.rs` 已覆盖后者）。

@@ -94,6 +94,7 @@ pub(crate) enum Flow {
 pub(crate) fn handle_message(
     pg: &mut PgStream,
     sess: &mut dyn WireSession,
+    cancel_reg: &crate::cancel::CancelRegistration,
     st: &mut ExtendedState,
     msg: FeMessage,
 ) -> io::Result<Flow> {
@@ -238,9 +239,10 @@ pub(crate) fn handle_message(
                 return Ok(Flow::Continue);
             };
 
-            // 首次 Execute：调用引擎并缓存结果；后续续传不再触碰引擎
+            // 首次 Execute：调用引擎并缓存结果；后续续传不再触碰引擎。
+            // CancelRequest 只作用于这条路（挂起后的续发是纯发送，不会被取消）。
             if p.result.is_none() {
-                match sess.exec_prepared(&p.stmt, &p.params) {
+                match crate::cancel::run(cancel_reg, || sess.exec_prepared(&p.stmt, &p.params)) {
                     Ok(Output::Command { tag, .. }) => {
                         // Command 无行可分片：立即 CommandComplete，不发 PortalSuspended
                         pg.send(&BeMessage::CommandComplete(tag.clone()));
@@ -344,7 +346,7 @@ pub(crate) fn handle_message(
         }
         FeMessage::Query(sql) => {
             // 防御路径（lib.rs 直接路由 'Q'，正常不会到这里）
-            simple_query::handle_query(pg, sess, &sql)?;
+            simple_query::handle_query(pg, sess, cancel_reg, &sql)?;
         }
     }
     Ok(Flow::Continue)

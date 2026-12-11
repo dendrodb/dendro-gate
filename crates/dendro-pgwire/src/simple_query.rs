@@ -95,12 +95,16 @@ pub(crate) fn emit_output(pg: &mut PgStream, out: Output) -> io::Result<()> {
 }
 
 /// 处理一条 'Q'：执行 → 每语句响应 → ReadyForQuery → flush
+///
+/// 执行经 [`crate::cancel::run`] 包装：CancelRequest 命中的语句统一报
+/// `57014`，token 随即被消费，下一条语句不受影响。
 pub(crate) fn handle_query(
     pg: &mut PgStream,
     sess: &mut dyn dendro_sql::wire::WireSession,
+    cancel_reg: &crate::cancel::CancelRegistration,
     sql: &str,
 ) -> io::Result<()> {
-    match sess.exec(sql) {
+    match crate::cancel::run(cancel_reg, || sess.exec(sql)) {
         Ok(outs) => {
             if outs.is_empty() {
                 // 空串/纯注释（SPEC 10 §1：exec 空 Vec）

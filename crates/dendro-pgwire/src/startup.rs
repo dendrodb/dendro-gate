@@ -3,7 +3,7 @@
 //! ```text
 //! SSLRequest? → 'S' + TLS 升级（配置了 tls） / 'N'（未配置，明文继续）
 //! GSSENCRequest? → 'N'（拒绝）
-//! CancelRequest → 直接关闭
+//! CancelRequest{pid, secret} → 校验 secret 后置位目标会话令牌，直接关闭
 //! StartupMessage(protocol 3.x) → AuthenticationOk（trust）
 //!     或 AuthenticationCleartextPassword → 密码比对 → OK / FATAL 28P01
 //! → ParameterStatus×N → BackendKeyData{pid, secret} → ReadyForQuery('I')
@@ -39,11 +39,21 @@ const PARAM_STATUS: &[(&str, &str)] = &[
     ("is_superuser", "on"),
 ];
 
+/// BackendKeyData 下发的连接凭据：pid 标识会话，secret 是 CancelRequest 的凭据。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BackendKey {
+    pub pid: i32,
+    pub secret: u32,
+}
+
 /// 处理 startup + 认证，直到发出第一条 ReadyForQuery。
 ///
 /// 返回 `Ok(None)` 表示连接应关闭（CancelRequest / 认证失败 / 协议版本
 /// 不支持 / 对端断开），错误响应已发出。
-pub fn handshake(pg: &mut PgStream, cfg: &PgConfig) -> io::Result<Option<(StartupParams, i32)>> {
+pub fn handshake(
+    pg: &mut PgStream,
+    cfg: &PgConfig,
+) -> io::Result<Option<(StartupParams, BackendKey)>> {
     // SSL/GSS 协商可能重复出现（客户端在收到 'N' 后发真正的 startup）
     loop {
         let Some(pkt) = pg.read_startup()? else {
@@ -68,9 +78,12 @@ pub fn handshake(pg: &mut PgStream, cfg: &PgConfig) -> io::Result<Option<(Startu
                 pg.write_raw(b"N");
                 pg.flush()?;
             }
-            StartupPacket::CancelRequest { pid, secret: _ } => {
-                // S-3 语句取消：查注册表设目标连接的取消令牌
-                crate::cancel_by_pid(pid);
+            StartupPacket::CancelRequest { pid, secret } => {
+                // S-3 语句取消：pid + secret 都匹配、且该连接正在执行语句时
+                // 才置位取消令牌。secret 不匹配 / pid 不存在 / 连接空闲时
+                // 静默忽略；取消方连接无论如何都直接关闭，不回任何消息
+                // （PG 语义：取消是带外 best-effort，不向取消方回报结果）。
+                crate::cancel_by_pid(pid, secret as u32);
                 return Ok(None);
             }
             StartupPacket::Startup { protocol, params } => {
@@ -127,7 +140,7 @@ pub fn handshake(pg: &mut PgStream, cfg: &PgConfig) -> io::Result<Option<(Startu
                         user,
                         params,
                     },
-                    pid,
+                    BackendKey { pid, secret },
                 )));
             }
         }

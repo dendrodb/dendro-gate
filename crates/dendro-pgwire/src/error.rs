@@ -36,4 +36,6 @@ pub mod codes {
     pub const INVALID_STATEMENT_NAME: &str = "26000";
     /// feature_not_supported（COPY 等）
     pub const FEATURE_NOT_SUPPORTED: &str = "0A000";
+    /// query_canceled（CancelRequest 命中执行中的语句；PG 同名错误）
+    pub const QUERY_CANCELED: &str = "57014";
 }
