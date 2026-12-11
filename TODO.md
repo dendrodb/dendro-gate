@@ -1,0 +1,57 @@
+# TODO — dendro-sql（SQL 网关前端 + wire protocol）
+
+- 基线：`main` @ `13fd549`（2026-12-11 review）
+- 边界：本仓负责 wire protocol（pgwire/mywire）与 SQL 前端；spec 见
+  `dendro-ir/spec/wire.allium`、`spec/sql-frontend.allium`
+- 架构问题见 [ARCH-TODO.md](ARCH-TODO.md)
+
+## P0 — 端到端可用
+
+- [ ] **SQ1 引擎适配：实现 WireSession**
+  - 现状：`WireSession` 只有 trait 与 mock；生产侧注释指向 dendro-core `Database`，
+    但本仓 workspace 无 engine 实现。
+  - 验收：一个真实 `WireSession` 适配（执行/事务/catalog/参数绑定），
+    psql/JDBC 基本 CRUD 端到端测试。
+
+- [ ] **SQ2 TLS 升级**
+  - 现状：`startup.rs` 对 SslRequest 直接回 `'N'`，无 TLS 握手。
+  - 验收：回 `'S'` 后升级 TLS，再走 startup/认证；TLS+查询集成测试。
+
+- [ ] **SQ3 PortalSuspended / 流式结果**
+  - 现状：`extended.rs` 明确 v1 忽略 `max_rows`，全量执行；无 `'s'` 消息。
+  - 验收：JDBC `setFetchSize`/游标可用；大结果集不整表物化。
+
+- [ ] **SQ4 事务状态与 command tag 贯通**
+  - 现状：`WireSession::txn_status` 有接口，engine 未实现；CommandComplete 依赖引擎输出。
+  - 验收：BEGIN/COMMIT/ROLLBACK 返回 I/T/E；INSERT/UPDATE/DELETE/DDL 的 tag 与影响行数正确。
+
+- [ ] **SQ5 取消与超时贯通引擎**
+  - 现状：pgwire 有 CancelRequest 注册表；执行器需轮询 `cancel_token` 并支持超时。
+  - 验收：psql Ctrl-C / JDBC cancel 中断长查询；超时错误码明确。
+
+- [ ] **SQ6 COPY / LISTEN-NOTIFY 范围决策**
+  - 现状：未实现。需明确产品是否支持；若不支持，返回明确 unsupported。
+  - 验收：范围 ADR + 错误行为测试。
+
+## P1 — 前端与协议完整性
+
+- [ ] **SQ7 WS1：dendro-parse AST → Plan IR lowering**
+  - 现状：HANDOFF WS1 待做；当前 pin 的 dendro-ir 落后 142 commits。
+  - 验收：SQLite/PG 各一组 lowering 端到端；G0 golden/奇偶双基线零漂移。
+
+- [ ] **SQ8 WS4–WS8：validate enforce、PG/MySQL/SQLite 发射、统计进优化器**
+  - 现状：HANDOFF 中 WS4/WS5/WS6/WS8 未完成；WS2/WS3 已完成。
+  - 验收：各 WS 的 oracle/回归测试与能力表。
+
+- [ ] **SQ9 协议完整性**
+  - 范围：ParameterStatus 全量、Describe 参数 OID、SQLSTATE/diagnostic 字段、
+    binary 结果矩阵、错误后 Sync 恢复（已有，补回归）。
+  - 验收：psql/JDBC 兼容矩阵。
+
+- [ ] **SQ10 连接治理与运维**
+  - 现状：`ConnGuard` 已有；审计、限流、metrics、SLO 未闭环。
+  - 验收：每租户限流/审计/指标导出；压测与长稳。
+
+- [ ] **SQ11 版本与 conformance**
+  - 现状：dendro-ir/dendro-parse 均以 git rev 钉住且落后；无 AST/IR/wire 版本矩阵。
+  - 验收：升级 SOP + 三方 conformance CI。

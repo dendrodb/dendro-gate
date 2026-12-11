@@ -1,0 +1,30 @@
+# ARCH-TODO — dendro-sql
+
+- 基线：`main` @ `13fd549`（2026-12-11）
+- 一般问题见 [TODO.md](TODO.md)
+
+- [ ] **SA1 wire 与 engine 的边界**
+  - 现状：`WireSession` 定义执行契约，但 engine 实现在其它仓且当前未消费 dendro-ir；
+    pgwire/mywire 只做字节 ↔ AST/结果集。
+  - 方向：ADR 明确 wire（本仓）→ 前端/lowering（本仓）→ engine（谁？）的 canonical 边界。
+  - 验收：依赖图 + 端到端 conformance + 版本矩阵。
+
+- [ ] **SA2 流式执行与背压**
+  - 现状：扩展协议全量执行；结果集整表物化。
+  - 方向：DataRow 流式 + PortalSuspended + 背压；定义内存预算。
+  - 验收：大结果集/慢客户端测试。
+
+- [ ] **SA3 TLS 终止与身份边界**
+  - 现状：SslRequest 回 N；认证是 trust/cleartext 配置。
+  - 方向：TLS 终止位置（gateway vs caller）、证书轮换、与 OIDC/SCRAM 的组合。
+  - 验收：TLS+认证+查询端到端；配置文档。
+
+- [ ] **SA4 多租户与资源治理**
+  - 现状：`ConnGuard` 仅连接数；配额/审计/metrics/SLO 未闭环。
+  - 方向：session/tenant 上下文贯穿 wire→frontend→engine；资源计量与限流。
+  - 验收：租户隔离/审计/计量测试。
+
+- [ ] **SA5 协议兼容性架构**
+  - 现状：PG/MySQL 各自 wire crate，共享 `WireSession`；方言/错误/类型映射分散。
+  - 方向：统一能力表与兼容矩阵；错误码/类型映射单一事实源。
+  - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
