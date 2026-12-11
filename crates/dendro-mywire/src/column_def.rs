@@ -23,6 +23,9 @@ pub const MYSQL_TYPE_DATE: u8 = 10;
 pub const MYSQL_TYPE_DATETIME: u8 = 12;
 /// DECIMAL/NUMERIC 的 binary 协议类型码（基线不支持，显式报 1235）
 pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246;
+pub const MYSQL_TYPE_TINY_BLOB: u8 = 249;
+pub const MYSQL_TYPE_MEDIUM_BLOB: u8 = 250;
+pub const MYSQL_TYPE_LONG_BLOB: u8 = 251;
 pub const MYSQL_TYPE_BLOB: u8 = 252;
 pub const MYSQL_TYPE_VAR_STRING: u8 = 253;
 pub const MYSQL_TYPE_STRING: u8 = 254;

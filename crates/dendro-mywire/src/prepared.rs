@@ -33,6 +33,7 @@ use crate::codec::write_lenenc_str;
 use crate::codec::Reader;
 use crate::column_def::{
     MYSQL_TYPE_BLOB, MYSQL_TYPE_DATE, MYSQL_TYPE_DATETIME, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_FLOAT,
+    MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_TINY_BLOB,
     MYSQL_TYPE_LONG, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_NEWDECIMAL, MYSQL_TYPE_NULL, MYSQL_TYPE_SHORT,
     MYSQL_TYPE_STRING, MYSQL_TYPE_TIMESTAMP, MYSQL_TYPE_TINY, MYSQL_TYPE_VAR_STRING,
 };
@@ -289,9 +290,9 @@ pub fn read_execute_params(
 /// 参数类型转换。基线支持的三种：
 /// - `MYSQL_TYPE_STRING` / `MYSQL_TYPE_VAR_STRING` → `Utf8`（非法 UTF-8 用
 ///   lossy，与内联值一致）；
-/// - `MYSQL_TYPE_BLOB` → `Bytes`。
+/// - `MYSQL_TYPE_BLOB` / `TINY_BLOB` / `MEDIUM_BLOB` / `LONG_BLOB` → `Bytes`。
 ///
-/// 其余类型（数值/日期/DECIMAL/TINY_BLOB 等）视为「类型与字节不兼容」，
+/// 其余类型（数值/日期/DECIMAL 等）视为「类型与字节不兼容」，
 /// 返回 [`ParamError::Unsupported`]（→ ERR 1235），调用方保证此时尚未写出
 /// 任何结果帧，不会产生半截结果流。
 fn decode_long_data(bytes: &[u8], bt: BoundParam) -> Result<SqlValue, ParamError> {
@@ -299,7 +300,9 @@ fn decode_long_data(bytes: &[u8], bt: BoundParam) -> Result<SqlValue, ParamError
         MYSQL_TYPE_STRING | MYSQL_TYPE_VAR_STRING => {
             SqlValue::Utf8(String::from_utf8_lossy(bytes).into_owned())
         }
-        MYSQL_TYPE_BLOB => SqlValue::Bytes(bytes.to_vec()),
+        MYSQL_TYPE_BLOB | MYSQL_TYPE_TINY_BLOB | MYSQL_TYPE_MEDIUM_BLOB | MYSQL_TYPE_LONG_BLOB => {
+            SqlValue::Bytes(bytes.to_vec())
+        }
         other => {
             return Err(ParamError::Unsupported(format!(
                 "COM_STMT_SEND_LONG_DATA requires a STRING/BLOB parameter type, \
@@ -376,7 +379,7 @@ fn decode_value(
             let raw = r.lenenc_bytes().map_err(malformed)?;
             SqlValue::Utf8(String::from_utf8_lossy(raw).into_owned())
         }
-        MYSQL_TYPE_BLOB => {
+        MYSQL_TYPE_BLOB | MYSQL_TYPE_TINY_BLOB | MYSQL_TYPE_MEDIUM_BLOB | MYSQL_TYPE_LONG_BLOB => {
             let raw = r.lenenc_bytes().map_err(malformed)?;
             SqlValue::Bytes(raw.to_vec())
         }

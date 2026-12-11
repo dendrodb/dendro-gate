@@ -232,3 +232,7 @@
     （dendro-core，本仓外）仍需轮询 `cancel_token`；`statement_timeout` /
     `idle_in_transaction_session_timeout` 未实现；无 `pg_stat_activity`
     可见性；多实例 gateway 的取消路由（pid→后端）未定。
+
+- [x] **SQ23 MySQL BLOB 变体参数**
+  - 完成（2026-12-12）：TINY/MEDIUM/LONG_BLOB 作为内联参数与长数据参数均解码为 Bytes；
+    测试覆盖三种类型。

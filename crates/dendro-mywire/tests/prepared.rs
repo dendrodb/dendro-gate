@@ -595,3 +595,33 @@ fn zero_length_long_data_chunk_marks_the_parameter() {
     assert_eq!(c.mock.last_params, vec![SqlValue::Utf8(String::new())]);
     assert_eq!(packets.len(), 1);
 }
+
+#[test]
+fn tiny_medium_long_blob_params_decode_as_bytes() {
+    use dendro_mywire::column_def::{
+        MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_TINY_BLOB,
+    };
+    use dendro_mywire::prepared::{read_execute_params, PreparedStmt};
+    use dendro_mywire::codec::Reader;
+    use dendro_sql::wire::{ColType, SqlValue};
+
+    for ty in [MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB] {
+        let mut stmt = PreparedStmt::new("s".into(), vec![ColType::Utf8], vec![]);
+        // bitmap(0), new_bound=1, type pair, lenenc value [1,2,3]
+        let buf = [0u8, 1, ty, 0, 3, 1, 2, 3];
+        let mut r = Reader::new(&buf);
+        let values = read_execute_params(&mut r, &mut stmt).expect("decode blob variant");
+        assert_eq!(values, vec![SqlValue::Bytes(vec![1, 2, 3])]);
+    }
+
+    // Long-data path uses the buffer for the same variants.
+    for ty in [MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB] {
+        let mut stmt = PreparedStmt::new("s".into(), vec![ColType::Utf8], vec![]);
+        stmt.append_long_data(0, b"abc").unwrap();
+        // bitmap(0), new_bound=1, type pair; value bytes omitted for long data
+        let buf = [0u8, 1, ty, 0];
+        let mut r = Reader::new(&buf);
+        let values = read_execute_params(&mut r, &mut stmt).expect("decode long data blob variant");
+        assert_eq!(values, vec![SqlValue::Bytes(b"abc".to_vec())]);
+    }
+}
