@@ -86,7 +86,11 @@
 
 - [ ] **SQ11 版本与 conformance**
   - 现状：dendro-ir/dendro-parse 均以 git rev 钉住且落后；无 AST/IR/wire 版本矩阵。
-  - 验收：升级 SOP + 三方 conformance CI。
+  - 试验（2026-12-12）：dendro-parse 升到 ir `788e813` 后 API 仅差
+    `TableDef.constraints`，但 lowering 验证失败——新 IR 为关系算子模型，
+    `std.column`/`std.binary`/`std.cte` 已删除。结论：升级须伴随 lowering/emit
+    迁移与 conformance 对拍，不能只改 rev。
+  - 验收：升级 SOP + 三方 conformance CI + 关系算子迁移对拍。
 
 ## 新方向（2026-12-11）
 
