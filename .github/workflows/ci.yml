@@ -25,5 +25,10 @@ jobs:
           restore-keys: dendro-gate-${{ runner.os }}-
       - name: install psql (driver smoke)
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - name: install pymysql (driver smoke)
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install pymysql
+          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: cargo test (PG/MySQL wire + decoders + fuzz)
         run: cargo test --locked --workspace

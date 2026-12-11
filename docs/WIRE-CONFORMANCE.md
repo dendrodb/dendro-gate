@@ -38,6 +38,7 @@
 | 类型：int/float/string/blob 变体/date/datetime/timestamp/decimal 参数 | 完成（见限制） | `tests/prepared.rs`、`e2e.rs` |
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_codec.rs`、`stateful_fuzz.rs` |
 | DECIMAL 结果列、unsigned BIGINT、FOR_UPDATE/SCROLLABLE 游标 | v1 范围外/显式拒绝 | ADR-003；TODO SQ21/SQ24 |
+| PyMySQL 握手/认证/查询冒烟 | 完成（无 pymysql 时跳过） | `tests/mysql_driver_smoke.rs` |
 | 真实引擎 WireSession / mysql-client 冒烟 | **未完成** | 依赖 engine 适配 |
 | COM_RESET_CONNECTION | 完成（关闭语句 + 交还引擎 reset） | `tests/e2e.rs::reset_connection_acknowledges_and_resets_session` |
 | COM_CHANGE_USER | 显式 1235 拒绝（v1 需重握手） | `tests/e2e.rs::change_user_is_explicitly_unsupported` |
