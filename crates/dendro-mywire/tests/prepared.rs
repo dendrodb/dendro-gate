@@ -625,3 +625,21 @@ fn tiny_medium_long_blob_params_decode_as_bytes() {
         assert_eq!(values, vec![SqlValue::Bytes(b"abc".to_vec())]);
     }
 }
+
+#[test]
+fn decimal_params_decode_as_text() {
+    use dendro_mywire::column_def::{MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL};
+    use dendro_mywire::prepared::{read_execute_params, PreparedStmt};
+    use dendro_mywire::codec::Reader;
+    use dendro_sql::wire::{ColType, SqlValue};
+
+    for ty in [MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL] {
+        let mut stmt = PreparedStmt::new("s".into(), vec![ColType::Utf8], vec![]);
+        // bitmap(0), new_bound=1, type pair, lenenc "123.45"
+        let mut buf = vec![0u8, 1, ty, 0, 6];
+        buf.extend_from_slice(b"123.45");
+        let mut r = Reader::new(&buf);
+        let values = read_execute_params(&mut r, &mut stmt).expect("decode decimal");
+        assert_eq!(values, vec![SqlValue::Utf8("123.45".into())]);
+    }
+}

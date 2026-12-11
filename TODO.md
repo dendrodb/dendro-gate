@@ -236,3 +236,6 @@
 - [x] **SQ23 MySQL BLOB 变体参数**
   - 完成（2026-12-12）：TINY/MEDIUM/LONG_BLOB 作为内联参数与长数据参数均解码为 Bytes；
     测试覆盖三种类型。
+
+- [x] **SQ24 MySQL DECIMAL 参数**
+  - 完成（2026-12-12）：DECIMAL/NEWDECIMAL 参数按 lenenc 文本解码为 Utf8（保留精度）。

@@ -15,6 +15,7 @@ pub const MYSQL_TYPE_TINY: u8 = 1;
 pub const MYSQL_TYPE_SHORT: u8 = 2;
 pub const MYSQL_TYPE_LONG: u8 = 3;
 pub const MYSQL_TYPE_FLOAT: u8 = 4;
+pub const MYSQL_TYPE_DECIMAL: u8 = 0;
 pub const MYSQL_TYPE_DOUBLE: u8 = 5;
 pub const MYSQL_TYPE_NULL: u8 = 6;
 pub const MYSQL_TYPE_TIMESTAMP: u8 = 7;

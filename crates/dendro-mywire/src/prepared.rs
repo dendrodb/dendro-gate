@@ -19,7 +19,8 @@
 //! 的 EOF）；FETCH 按页从缓存续发 binary row，末页 EOF 置
 //! `SERVER_STATUS_LAST_ROW_SENT`。RESET/CLOSE/再次 EXECUTE 均丢弃缓存。
 //!
-//! 不支持：`MYSQL_TYPE_NEWDECIMAL`（DECIMAL 语义）、BIT/GEOMETRY/JSON 等
+//! DECIMAL/NEWDECIMAL 参数按 MySQL binary 协议（lenenc 字符串）解码为 Utf8，
+//! 保留文本精度；结果的 DECIMAL 列类型仍不在基线。BIT/GEOMETRY/JSON 等
 //! 扩展类型 → 由调用方回 ERR 1235 "42000"（ER_NOT_SUPPORTED_YET），
 //! 绝不写半截行污染结果流。长数据只接受 STRING/VAR_STRING/BLOB 三种 wire
 //! 类型（MySQL 的 `is_param_long_data_type` 还含 TINY/MEDIUM/LONG_BLOB），
@@ -32,7 +33,8 @@ use dendro_sql::wire::{days_from_civil, ColType, ColumnMeta, RecordSet, SqlValue
 use crate::codec::write_lenenc_str;
 use crate::codec::Reader;
 use crate::column_def::{
-    MYSQL_TYPE_BLOB, MYSQL_TYPE_DATE, MYSQL_TYPE_DATETIME, MYSQL_TYPE_DOUBLE, MYSQL_TYPE_FLOAT,
+    MYSQL_TYPE_BLOB, MYSQL_TYPE_DATE, MYSQL_TYPE_DATETIME, MYSQL_TYPE_DECIMAL, MYSQL_TYPE_DOUBLE,
+    MYSQL_TYPE_FLOAT,
     MYSQL_TYPE_LONG_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_TINY_BLOB,
     MYSQL_TYPE_LONG, MYSQL_TYPE_LONGLONG, MYSQL_TYPE_NEWDECIMAL, MYSQL_TYPE_NULL, MYSQL_TYPE_SHORT,
     MYSQL_TYPE_STRING, MYSQL_TYPE_TIMESTAMP, MYSQL_TYPE_TINY, MYSQL_TYPE_VAR_STRING,
@@ -391,10 +393,9 @@ fn decode_value(
             Some(ms) => SqlValue::TimestampMs(ms),
             None => SqlValue::Null,
         },
-        MYSQL_TYPE_NEWDECIMAL => {
-            return Err(ParamError::Unsupported(
-                "DECIMAL parameters are not supported yet (send as STRING)".into(),
-            ))
+        MYSQL_TYPE_DECIMAL | MYSQL_TYPE_NEWDECIMAL => {
+            let raw = r.lenenc_bytes().map_err(malformed)?;
+            SqlValue::Utf8(String::from_utf8_lossy(raw).into_owned())
         }
         other => {
             return Err(ParamError::Unsupported(format!(
