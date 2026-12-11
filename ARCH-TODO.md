@@ -12,7 +12,9 @@
   - 验收：依赖图 + 端到端 conformance + 版本矩阵。
 
 - [ ] **SA2 流式执行与背压**
-  - 现状：扩展协议全量执行；结果集整表物化。
+  - 现状：扩展协议支持 wire 级 PortalSuspended（2026-12-12）：首次 Execute
+    缓存 Output，后续按 max_rows 续发 DataRow；但 `WireSession` 仍返回完整
+    `RecordSet`，结果集整表物化。引擎侧流式、背压与内存预算未做。
   - 方向：DataRow 流式 + PortalSuspended + 背压；定义内存预算。
   - 验收：大结果集/慢客户端测试。
 

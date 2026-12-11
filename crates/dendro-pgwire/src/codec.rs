@@ -205,6 +205,8 @@ pub enum BeMessage {
     CloseComplete,
     EmptyQueryResponse,
     CommandComplete(String),
+    /// Execute(max_rows>0) 行未发完：'s'，无负载（PG 扩展协议）
+    PortalSuspended,
     /// 单元格 None = NULL
     DataRow(Vec<Option<Vec<u8>>>),
     RowDescription(Vec<RowField>),
@@ -280,6 +282,10 @@ pub fn write_be_message(buf: &mut BytesMut, msg: &BeMessage) {
         BeMessage::CommandComplete(tag) => {
             buf.put_u8(b'C');
             write_body(buf, |b| write_cstr(b, tag));
+        }
+        BeMessage::PortalSuspended => {
+            buf.put_u8(b's');
+            write_body(buf, |_| {});
         }
         BeMessage::DataRow(cells) => {
             buf.put_u8(b'D');
@@ -945,6 +951,7 @@ mod tests {
             (BeMessage::BindComplete, b'2'),
             (BeMessage::CloseComplete, b'3'),
             (BeMessage::EmptyQueryResponse, b'I'),
+            (BeMessage::PortalSuspended, b's'),
             (BeMessage::NoData, b'n'),
         ];
         for (msg, tag) in cases {

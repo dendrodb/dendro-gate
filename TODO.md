@@ -20,7 +20,13 @@
   - 验收：回 `'S'` 后升级 TLS，再走 startup/认证；TLS+查询集成测试。
 
 - [ ] **SQ3 PortalSuspended / 流式结果**
-  - 现状：`extended.rs` 明确 v1 忽略 `max_rows`，全量执行；无 `'s'` 消息。
+  - 进度（2026-12-12）：wire 级 PortalSuspended 已落地——`BeMessage::PortalSuspended`
+    （`'s'`）+ Execute(max_rows) 缓存首轮 Output、跨 Execute 续发 DataRow；
+    `exec_prepared` 每个 portal 只调用一次。测试见
+    `crates/dendro-pgwire/tests/portal_suspend.rs`（4 例全绿）。
+    引擎仍全量返回 `RecordSet`，大结果集依旧整表物化；引擎侧流式、
+    背压与内存预算未做（见 ARCH-TODO SA2）。
+  - 现状：wire 层已支持挂起/续传，但无真正流式。
   - 验收：JDBC `setFetchSize`/游标可用；大结果集不整表物化。
 
 - [ ] **SQ4 事务状态与 command tag 贯通**

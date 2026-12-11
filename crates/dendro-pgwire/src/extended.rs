@@ -7,14 +7,16 @@
 //! - `in_error`: PG 语义的“出错跳过”模式——ErrorResponse 发出后，
 //!   到 Sync 之前的 P/B/D/E/C/H 一律忽略，Sync 时只发 ReadyForQuery。
 //!
-//! Execute 忽略 max_rows 分片（SPEC 10 §2：v1 无 PortalSuspended），全量执行。
+//! Execute 支持 max_rows 分片（wire 级 PortalSuspended）：首次 Execute 全量
+//! 执行并把结果缓存进 Portal，后续 Execute 从缓存续发 DataRow，引擎只执行
+//! 一次。注意这是 wire 级挂起，不是引擎流式（大结果集仍整表物化）。
 
 use std::collections::HashMap;
 use std::io;
 
+use dendro_sql::wire::{ColType, ColumnMeta, Output, SqlValue};
 use dendro_sql::wire::{PrepareMeta, WireSession};
 use dendro_sql::SqlError;
-use dendro_sql::wire::{ColType, Output, SqlValue};
 
 use crate::codec::{BeMessage, FeMessage, PgStream};
 use crate::error::{self, codes};
@@ -41,6 +43,23 @@ struct Portal {
     stmt: String,
     params: Vec<SqlValue>,
     result_formats: Vec<i16>,
+    /// 首次 Execute 缓存的结果；None = 尚未执行。
+    /// 续传（max_rows 挂起后再次 Execute）不再调用引擎。
+    result: Option<PortalResult>,
+    /// Rows 已发送到的行下标（续传位置）
+    next_row: usize,
+}
+
+/// portal 缓存的结果；Rows 预渲染为文本行，避免每次续传重复转换
+enum PortalResult {
+    Command(String),
+    Rows {
+        /// 列型已按 Parse 时的描述对齐（binary 编码依赖它）
+        columns: Vec<ColumnMeta>,
+        text_rows: Vec<Vec<Option<String>>>,
+        /// 引擎 Output 不带 tag；协议层按 PG 口径生成 "SELECT {total}"
+        tag: String,
+    },
 }
 
 /// 扩展协议状态（每连接一份）
@@ -159,6 +178,8 @@ pub(crate) fn handle_message<T: io::Read + io::Write>(
                             stmt,
                             params: vals,
                             result_formats,
+                            result: None,
+                            next_row: 0,
                         },
                     );
                     pg.send(&BeMessage::BindComplete);
@@ -208,36 +229,77 @@ pub(crate) fn handle_message<T: io::Read + io::Write>(
                 )));
             }
         },
-        FeMessage::Execute {
-            portal,
-            max_rows: _,
-        } => {
-            // v1 忽略 max_rows 分片：全量执行 + CommandComplete（SPEC 10 §2）
-            let Some(p) = st.portals.get(&portal) else {
+        FeMessage::Execute { portal, max_rows } => {
+            let Some(p) = st.portals.get_mut(&portal) else {
                 st.in_error = true;
                 pg.send(&error::error_response(&ExtendedState::unknown_portal(
                     &portal,
                 )));
                 return Ok(Flow::Continue);
             };
-            let stmt: &str = &p.stmt;
-            match sess.exec_prepared(stmt, &p.params) {
-                Ok(Output::Command { tag, .. }) => {
-                    pg.send(&BeMessage::CommandComplete(tag));
-                }
-                Ok(Output::Rows(mut rs)) => {
-                    // 列型对齐：以 Parse 时的描述口径为准（执行期按数据推断会窄化，
-                    // 如 i64 值 1 落成 Int32 → binary 编码 4B，客户端按 int8 解必炸）
-                    if let Some(meta) = st.prepared.get(&p.stmt) {
-                        if meta.result_columns.len() == rs.columns.len() {
-                            rs.columns = meta.result_columns.clone();
-                        }
+
+            // 首次 Execute：调用引擎并缓存结果；后续续传不再触碰引擎
+            if p.result.is_none() {
+                match sess.exec_prepared(&p.stmt, &p.params) {
+                    Ok(Output::Command { tag, .. }) => {
+                        // Command 无行可分片：立即 CommandComplete，不发 PortalSuspended
+                        pg.send(&BeMessage::CommandComplete(tag.clone()));
+                        p.result = Some(PortalResult::Command(tag));
+                        return Ok(Flow::Continue);
                     }
-                    simple_query::emit_rows(pg, &rs, &p.result_formats)?;
+                    Ok(Output::Rows(rs)) => {
+                        // 列型对齐：以 Parse 时的描述口径为准（执行期按数据推断会窄化，
+                        // 如 i64 值 1 落成 Int32 → binary 编码 4B，客户端按 int8 解必炸）
+                        let mut columns = rs.columns.clone();
+                        if let Some(meta) = st.prepared.get(&p.stmt) {
+                            if meta.result_columns.len() == columns.len() {
+                                columns = meta.result_columns.clone();
+                            }
+                        }
+                        let text_rows = rs.text_rows();
+                        let tag = format!("SELECT {}", text_rows.len());
+                        p.next_row = 0;
+                        p.result = Some(PortalResult::Rows {
+                            columns,
+                            text_rows,
+                            tag,
+                        });
+                    }
+                    Err(e) => {
+                        st.in_error = true;
+                        pg.send(&error::error_response(&e));
+                        return Ok(Flow::Continue);
+                    }
                 }
-                Err(e) => {
-                    st.in_error = true;
-                    pg.send(&error::error_response(&e));
+            }
+
+            match p.result.as_ref().expect("result cached above") {
+                PortalResult::Command(tag) => {
+                    // 已完成 portal 重复 Execute：PG 语义为再回一次 CommandComplete
+                    pg.send(&BeMessage::CommandComplete(tag.clone()));
+                }
+                PortalResult::Rows {
+                    columns,
+                    text_rows,
+                    tag,
+                } => {
+                    let remaining = text_rows.len() - p.next_row;
+                    // max_rows <= 0 = 不限制；>0 = 本次最多发 max_rows 行
+                    let limit = if max_rows > 0 {
+                        (max_rows as usize).min(remaining)
+                    } else {
+                        remaining
+                    };
+                    let end = p.next_row + limit;
+                    for row in &text_rows[p.next_row..end] {
+                        pg.send(&simple_query::data_row(columns, row, &p.result_formats));
+                    }
+                    p.next_row = end;
+                    if p.next_row < text_rows.len() {
+                        pg.send(&BeMessage::PortalSuspended);
+                    } else {
+                        pg.send(&BeMessage::CommandComplete(tag.clone()));
+                    }
                 }
             }
         }
