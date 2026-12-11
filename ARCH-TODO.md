@@ -31,6 +31,8 @@
 - [ ] **SA5 协议兼容性架构**
   - 现状：PG/MySQL 各自 wire crate，共享 `WireSession`；方言/错误/类型映射分散。
   - 方向：统一能力表与兼容矩阵；错误码/类型映射单一事实源。
+  - 进展（2026-12-12）：PG/MySQL 各有 wire e2e 基线；TLS、prepared 语句、
+    驱动级冒烟仍未完成。
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**

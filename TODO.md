@@ -86,3 +86,8 @@
   - 完成（2026-12-12）：`crates/dendro-pgwire/tests/wire_contract.rs` 覆盖
     SSLRequest→`N` 后继续 startup、CancelRequest 关闭且不发 ReadyForQuery。
   - 对应 `dendro-ir/spec/wire.allium` 的 TLS/Cancel 边界。
+
+- [x] **SQ16 MySQL wire e2e 基线**
+  - 完成（2026-12-12）：`crates/dendro-mywire/tests/e2e.rs` 覆盖 handshake、
+    native password 成功/失败、COM_QUERY 文本结果集、PING、prepared 显式 1047、
+    查询错误 ERR 映射。
