@@ -19,7 +19,7 @@
 | statement_timeout（57014 区分文案） | 完成 | `tests/timeout.rs` |
 | COPY / LISTEN / NOTIFY | 显式 0A000 拒绝 | `tests/unsupported_statements.rs` |
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_decoders.rs`、`stateful_fuzz.rs` |
-| psql/libpq 简单查询冒烟 | 完成（无 psql 时跳过） | `tests/psql_smoke.rs` |
+| psql/libpq 简单查询 + `\bind` 扩展协议冒烟 | 完成（无 psql 时跳过） | `tests/psql_smoke.rs` |
 | 真实引擎 WireSession / JDBC 冒烟 | **未完成** | 依赖 engine 适配 |
 | mTLS / SNI / 证书热轮换 | v1 范围外 | ADR-003（`dendro-ir/docs/ADR-003-wire-v1-scope.md`） |
 
@@ -45,4 +45,5 @@
 ## 结论
 
 - 协议编解码、认证/TLS、扩展查询、prepared/游标/长数据、取消/超时、事务状态与 fuzz 已有基线；
-- 产品级仍缺：**真实引擎 `WireSession` 适配**与**真实驱动冒烟**（psql/JDBC/mysql client）。
+- 产品级仍缺：**真实引擎 `WireSession` 适配**，以及 **JDBC/mysql client 冒烟**
+  （psql/libpq 已覆盖 simple + extended）。
