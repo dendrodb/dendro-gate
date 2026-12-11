@@ -36,6 +36,8 @@ pub mod codes {
     pub const INVALID_STATEMENT_NAME: &str = "26000";
     /// feature_not_supported（COPY 等）
     pub const FEATURE_NOT_SUPPORTED: &str = "0A000";
-    /// query_canceled（CancelRequest 命中执行中的语句；PG 同名错误）
+    /// query_canceled（CancelRequest / statement_timeout 命中执行中的语句；PG 同名错误）
     pub const QUERY_CANCELED: &str = "57014";
+    /// invalid_parameter_value（startup 参数非法，如 statement_timeout）
+    pub const INVALID_PARAMETER_VALUE: &str = "22023";
 }

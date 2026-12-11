@@ -18,6 +18,13 @@
 //! `exec_prepared` 前后管理令牌（只对执行中的语句生效、一次性消费），
 //! 连接结束（含错误/panic）时由 RAII 注销。细节见 [`cancel`]。
 //!
+//! `statement_timeout`（SQ5）：配置 [`PgConfig::statement_timeout`] 或 startup
+//! 参数 `statement_timeout`（毫秒，按连接覆盖配置）后，wire 层在每条语句
+//! 开始时挂超时看门狗。到期走与 CancelRequest 相同的令牌路径，引擎照常
+//! 轮询 `cancel_token()` 停下；wire 层映射为 57014，message 区分为
+//! `canceling statement due to statement timeout`（用户取消仍是
+//! `... due to user request`）。
+//!
 //! 协议层只做「字节 ↔ 内部 AST/结果集」，无业务逻辑（SPEC 06 §0）。
 
 #![deny(unsafe_code)]
@@ -64,15 +71,26 @@ pub struct PgConfig {
     /// Some → SSLRequest 回 'S' 并升级 TLS（rustls 服务端）；
     /// None → 保持 v1 行为：回 'N'，继续明文 startup。
     pub tls: Option<Arc<rustls::ServerConfig>>,
+    /// 语句超时（SQ5）：Some(d) 时每条 `exec`/`exec_prepared` 执行超过 d
+    /// 触发取消（57014 `canceling statement due to statement timeout`）；
+    /// None 或 `Duration::ZERO` 禁用。startup 参数 `statement_timeout`
+    /// （PostgreSQL 口径：毫秒；`0` 禁用）按连接覆盖此默认值。
+    ///
+    /// 注意：这依赖引擎轮询 `WireSession::cancel_token()` 才可能提前停下；
+    /// 引擎不轮询时语句仍会跑完，但 wire 层照样丢弃结果并报 57014。
+    /// 简单查询的一次 `exec` 可能包含多条语句（切分由引擎负责），wire 层
+    /// 只能按整次调用计时；PostgreSQL 的逐语句计时需引擎侧 deadline 支持。
+    pub statement_timeout: Option<std::time::Duration>,
 }
 
 impl PgConfig {
-    /// trust 认证 + 无连接守卫 + 无 TLS
+    /// trust 认证 + 无连接守卫 + 无 TLS + 无语句超时
     pub fn trust() -> Self {
         Self {
             password: None,
             conn_guard: None,
             tls: None,
+            statement_timeout: None,
         }
     }
 }
@@ -192,6 +210,9 @@ pub fn handle_connection<T: Read + Write + Send + 'static>(
     };
     // S-4：startup user → 会话权限主体（缺省 "dendro" = 超户，行为不变）
     sess.set_user(&params.user);
+    // SQ5：statement_timeout 已在 handshake 里解析（startup 参数覆盖配置默认值，
+    // 0 = 禁用），这里只取每连接生效值。
+    let statement_timeout = params.statement_timeout;
     // 注册取消入口（S-3）：pid → {secret, 令牌}。此后读到的 'Q'/'E' 都在
     // 注册可见之后执行；取消方必须新建连接，因此不存在「先到取消、后注册」
     // 的可用窗口。`cancel_reg` 是 RAII：正常退出、`?` 错误、panic 展开都会注销。
@@ -207,7 +228,13 @@ pub fn handle_connection<T: Read + Write + Send + 'static>(
         };
         match msg {
             FeMessage::Query(sql) => {
-                simple_query::handle_query(&mut pg, sess.as_mut(), &cancel_reg, &sql)?;
+                simple_query::handle_query(
+                    &mut pg,
+                    sess.as_mut(),
+                    &cancel_reg,
+                    statement_timeout,
+                    &sql,
+                )?;
                 // 简单查询完成 = 扩展协议错误跳过态结束
                 ext.in_error = false;
             }
@@ -215,8 +242,14 @@ pub fn handle_connection<T: Read + Write + Send + 'static>(
                 break;
             }
             msg => {
-                match extended::handle_message(&mut pg, sess.as_mut(), &cancel_reg, &mut ext, msg)?
-                {
+                match extended::handle_message(
+                    &mut pg,
+                    sess.as_mut(),
+                    &cancel_reg,
+                    statement_timeout,
+                    &mut ext,
+                    msg,
+                )? {
                     extended::Flow::Continue => {}
                     extended::Flow::Close => break,
                 }

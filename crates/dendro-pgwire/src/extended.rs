@@ -95,6 +95,7 @@ pub(crate) fn handle_message(
     pg: &mut PgStream,
     sess: &mut dyn WireSession,
     cancel_reg: &crate::cancel::CancelRegistration,
+    statement_timeout: Option<std::time::Duration>,
     st: &mut ExtendedState,
     msg: FeMessage,
 ) -> io::Result<Flow> {
@@ -240,9 +241,12 @@ pub(crate) fn handle_message(
             };
 
             // 首次 Execute：调用引擎并缓存结果；后续续传不再触碰引擎。
-            // CancelRequest 只作用于这条路（挂起后的续发是纯发送，不会被取消）。
+            // CancelRequest / statement_timeout 只作用于这条路（挂起后的续发是
+            // 纯发送，不会被取消）。
             if p.result.is_none() {
-                match crate::cancel::run(cancel_reg, || sess.exec_prepared(&p.stmt, &p.params)) {
+                match crate::cancel::run(cancel_reg, statement_timeout, || {
+                    sess.exec_prepared(&p.stmt, &p.params)
+                }) {
                     Ok(Output::Command { tag, .. }) => {
                         // Command 无行可分片：立即 CommandComplete，不发 PortalSuspended
                         pg.send(&BeMessage::CommandComplete(tag.clone()));
@@ -346,7 +350,7 @@ pub(crate) fn handle_message(
         }
         FeMessage::Query(sql) => {
             // 防御路径（lib.rs 直接路由 'Q'，正常不会到这里）
-            simple_query::handle_query(pg, sess, cancel_reg, &sql)?;
+            simple_query::handle_query(pg, sess, cancel_reg, statement_timeout, &sql)?;
         }
     }
     Ok(Flow::Continue)

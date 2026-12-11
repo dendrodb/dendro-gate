@@ -42,13 +42,24 @@
   - 验收：BEGIN/COMMIT/ROLLBACK 返回 I/T/E；INSERT/UPDATE/DELETE/DDL 的 tag 与影响行数正确。
 
 - [ ] **SQ5 取消与超时贯通引擎**
-  - 进度（2026-12-12）：PG CancelRequest 的 **wire 层**已端到端闭环（见 SQ22）；
-    剩余是引擎侧轮询与 `statement_timeout`。
-  - 现状：pgwire 取消注册表已校验 secret、只对执行中的语句生效、令牌一次性
-    消费、连接结束（含错误/panic）自动注销；执行器（生产 `WireSession` 实现）
-    需轮询 `cancel_token` 并支持超时。
-  - 验收：psql Ctrl-C / JDBC cancel 中断长查询；statement_timeout 错误码明确
-    （`57014` canceling statement due to statement timeout）且有配置项。
+  - 进度（2026-12-12）：wire 层 `statement_timeout` 已落地——
+    `PgConfig.statement_timeout: Option<Duration>`（默认 None）；startup 参数
+    `statement_timeout`（PostgreSQL 口径：毫秒，`0` 禁用）按连接覆盖配置默认值，
+    非法值 FATAL 22023。每条 `exec`/`exec_prepared` 开始时挂看门狗，到期经与
+    CancelRequest **同一注册表路径**（校验 secret/in_flight/generation）置位会话
+    token；引擎照常轮询 `cancel_token()` 停下。wire 层把超时映射为 57014
+    `canceling statement due to statement timeout`，用户取消仍为
+    `... due to user request`。令牌/超时状态在完成、错误、panic 时清理
+    （generation 保证迟到的看门狗不会误伤下一条语句）。测试见
+    `crates/dendro-pgwire/tests/timeout.rs`（6 例）与 `cancel.rs` 单元测试。
+  - 现状：PG CancelRequest 与 statement_timeout 的 **wire 层**均已闭环（见 SQ22）；
+    真正提前中断仍依赖生产 `WireSession`（本仓之外）轮询 `cancel_token()`，
+    本仓只有 mock。
+  - 剩余：引擎执行循环轮询 token（及可选的 deadline 语义）；
+    `idle_in_transaction_session_timeout`；多实例 gateway 的 pid→后端节点路由
+    （跨节点取消）；`pg_stat_activity` 可见性。
+  - 验收：psql Ctrl-C / JDBC cancel 中断真实引擎长查询；statement_timeout 到期
+    返回 57014（message 区分），且引擎能在超时后提前停下而不是白跑完。
 
 - [ ] **SQ6 COPY / LISTEN-NOTIFY 范围决策**
   - 现状：未实现。需明确产品是否支持；若不支持，返回明确 unsupported。
@@ -229,9 +240,10 @@
     panic/不影响其它连接、扩展协议 Execute 取消 + Sync 恢复），
     `cancel.rs` 内 4 个单元测试（注销/secret/执行中生效/空闲不泄漏）。
   - 已知缺口（归入 SQ5 / ARCH-TODO SA7）：生产 `WireSession` 引擎实现
-    （dendro-core，本仓外）仍需轮询 `cancel_token`；`statement_timeout` /
-    `idle_in_transaction_session_timeout` 未实现；无 `pg_stat_activity`
-    可见性；多实例 gateway 的取消路由（pid→后端）未定。
+    （dendro-core，本仓外）仍需轮询 `cancel_token`；
+    `idle_in_transaction_session_timeout` 未实现（`statement_timeout` 已由
+    SQ5 在 wire 层补齐）；无 `pg_stat_activity` 可见性；多实例 gateway 的取消
+    路由（pid→后端）未定。
 
 - [x] **SQ23 MySQL BLOB 变体参数**
   - 完成（2026-12-12）：TINY/MEDIUM/LONG_BLOB 作为内联参数与长数据参数均解码为 Bytes；
