@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_NET_RETRY: "3"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: dendro-gate-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dendro-gate-${{ runner.os }}-
+      - name: cargo test (PG/MySQL wire + decoders + fuzz)
+        run: cargo test --locked --workspace
