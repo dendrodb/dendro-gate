@@ -263,3 +263,6 @@
 - [x] **SQ27 wire 状态机 fuzz**
   - 完成（2026-12-12）：PG/MySQL 各 200 组随机合法帧序列驱动 `handle_connection`，
     断言服务端线程不 panic（协议错误导致的关闭/IO 错误可接受）。
+
+- [x] **SQ28 wire 兼容矩阵文档**
+  - 完成（2026-12-12）：`docs/WIRE-CONFORMANCE.md` 汇总 PG/MySQL 能力、测试证据与剩余缺口。

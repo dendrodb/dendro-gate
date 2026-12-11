@@ -1,0 +1,46 @@
+# Wire 兼容矩阵（PG / MySQL）
+
+> 基线：dendro-gate（crate `dendro-sql`, wire crates `dendro-pgwire`/`dendro-mywire`），2026-12-12。
+> 测试即证据；未列“完成”的项不作为兼容承诺。
+
+## PostgreSQL
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| startup / 明文认证（trust/cleartext） | 完成 | `tests/wire_contract.rs`、`pg_gateway` e2e |
+| SCRAM-SHA-256（含机制校验 28000） | 完成 | `tests/pg_scram_gateway.rs`（网关） |
+| SSLRequest → TLS（rustls 可选） | 完成 | `tests/tls.rs` |
+| Simple Query（文本结果） | 完成 | `tests/transaction_status.rs`、`wire_contract.rs` |
+| Extended Parse/Bind/Describe/Execute/Close/Flush/Sync | 完成 | `tests/portal_suspend.rs`、`wire_contract.rs` |
+| Bind 参数（text/binary，按 OID） | 完成 | `tests/pg_extended`/`wire_contract`（gate 侧） |
+| PortalSuspended / max_rows 续传 | 完成（wire 级） | `tests/portal_suspend.rs` |
+| 事务状态 ReadyForQuery I/T/E | 完成（状态由 WireSession 提供） | `tests/transaction_status.rs` |
+| CancelRequest（pid+secret、in-flight） | 完成 | `tests/cancel.rs` |
+| statement_timeout（57014 区分文案） | 完成 | `tests/timeout.rs` |
+| COPY / LISTEN / NOTIFY | 显式 0A000 拒绝 | `tests/unsupported_statements.rs` |
+| 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_decoders.rs`、`stateful_fuzz.rs` |
+| 真实引擎 WireSession / psql/JDBC 冒烟 | **未完成** | 依赖 engine 适配 |
+| mTLS / SNI / 证书热轮换 | 未实现 | ARCH-TODO SA3 |
+
+## MySQL
+
+| 能力 | 状态 | 证据 |
+|---|---|---|
+| Handshake v10 + mysql_native_password（含 AuthSwitch） | 完成 | `tests/e2e.rs` |
+| TLS（CLIENT_SSL + SSLRequest 原地升级） | 完成 | `tests/tls.rs` |
+| COM_QUERY 文本结果集 / 多语句状态位 | 完成 | `tests/e2e.rs` |
+| COM_PING / COM_INIT_DB / COM_STATISTICS / COM_FIELD_LIST | 完成 | `tests/e2e.rs`（部分） |
+| COM_STMT_PREPARE/EXECUTE/CLOSE/RESET | 完成（baseline） | `tests/prepared.rs` |
+| COM_STMT_SEND_LONG_DATA | 完成（STRING/BLOB 族） | `tests/prepared.rs` |
+| COM_STMT_FETCH 游标 | 完成（baseline） | `tests/cursor.rs` |
+| 事务状态 status flags（IN_TRANS/AUTOCOMMIT） | 完成 | `tests/transaction_status.rs` |
+| 类型：int/float/string/blob 变体/date/datetime/timestamp/decimal 参数 | 完成（见限制） | `tests/prepared.rs`、`e2e.rs` |
+| 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_codec.rs`、`stateful_fuzz.rs` |
+| DECIMAL 结果列、unsigned BIGINT、FOR_UPDATE/SCROLLABLE 游标 | 未实现/显式拒绝 | TODO SQ21/SQ24 |
+| 真实引擎 WireSession / mysql-client 冒烟 | **未完成** | 依赖 engine 适配 |
+| COM_RESET_CONNECTION / COM_CHANGE_USER | 未实现 | 候选 |
+
+## 结论
+
+- 协议编解码、认证/TLS、扩展查询、prepared/游标/长数据、取消/超时、事务状态与 fuzz 已有基线；
+- 产品级仍缺：**真实引擎 `WireSession` 适配**与**真实驱动冒烟**（psql/JDBC/mysql client）。
