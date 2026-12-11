@@ -80,6 +80,26 @@ pub(crate) fn emit_rows(pg: &mut PgStream, rs: &RecordSet, formats: &[i16]) -> i
     Ok(())
 }
 
+/// 语句级不支持检测（COPY/LISTEN/UNLISTEN/NOTIFY）。返回错误文案。
+///
+/// 只做首关键字判断：这些语句在 v1 没有 wire 级实现，显式回 0A000 比让
+/// 引擎报未知语法或协议失步更符合客户端预期。
+pub(crate) fn unsupported_statement(sql: &str) -> Option<&'static str> {
+    let keyword = sql
+        .trim_start()
+        .split(|c: char| c.is_whitespace() || c == ';')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    match keyword.as_str() {
+        "COPY" => Some("COPY is not supported by this gateway"),
+        "LISTEN" | "UNLISTEN" | "NOTIFY" => {
+            Some("LISTEN/NOTIFY is not supported by this gateway")
+        }
+        _ => None,
+    }
+}
+
 /// 简单查询语境下的完整 Output 发送（Rows 带 RowDescription，format=0）
 pub(crate) fn emit_output(pg: &mut PgStream, out: Output) -> io::Result<()> {
     match out {
@@ -107,6 +127,14 @@ pub(crate) fn handle_query(
     statement_timeout: Option<std::time::Duration>,
     sql: &str,
 ) -> io::Result<()> {
+    if let Some(message) = unsupported_statement(sql) {
+        pg.send(&error::error_response(&dendro_sql::SqlError::new(
+            crate::error::codes::FEATURE_NOT_SUPPORTED,
+            message,
+        )));
+        pg.send(&BeMessage::ReadyForQuery(sess.txn_status()));
+        return pg.flush();
+    }
     match crate::cancel::run(cancel_reg, statement_timeout, || sess.exec(sql)) {
         Ok(outs) => {
             if outs.is_empty() {

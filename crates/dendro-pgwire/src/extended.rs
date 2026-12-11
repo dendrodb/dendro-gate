@@ -119,6 +119,14 @@ pub(crate) fn handle_message(
             sql,
             param_oids,
         } => {
+            if let Some(message) = simple_query::unsupported_statement(&sql) {
+                st.in_error = true;
+                pg.send(&error::error_response(&dendro_sql::SqlError::new(
+                    error::codes::FEATURE_NOT_SUPPORTED,
+                    message,
+                )));
+                return Ok(Flow::Continue);
+            }
             // 参数类型 hint：只认 SPEC 06 §2.3 的 OID，未知宽松跳过
             let hint: Vec<ColType> = param_oids
                 .iter()

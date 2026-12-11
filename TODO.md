@@ -255,3 +255,7 @@
 - [x] **SQ25 事务状态 wire e2e**
   - 完成（2026-12-12）：PG ReadyForQuery 与 MySQL OK status flags 随 WireSession
     txn_status 在 BEGIN/COMMIT 间切换（`transaction_status.rs` 各 1 例）。
+
+- [x] **SQ26 COPY/LISTEN/NOTIFY 显式拒绝**
+  - 完成（2026-12-12）：simple Query 与 extended Parse 均在任何引擎调用前返回 0A000；
+    E2E 断言 exec/prepare 零调用。
