@@ -12,13 +12,20 @@ use dendro_sql::wire::{ColType, ColumnMeta};
 
 /// MySQL 列类型码
 pub const MYSQL_TYPE_TINY: u8 = 1;
+pub const MYSQL_TYPE_SHORT: u8 = 2;
 pub const MYSQL_TYPE_LONG: u8 = 3;
+pub const MYSQL_TYPE_FLOAT: u8 = 4;
 pub const MYSQL_TYPE_DOUBLE: u8 = 5;
+pub const MYSQL_TYPE_NULL: u8 = 6;
+pub const MYSQL_TYPE_TIMESTAMP: u8 = 7;
 pub const MYSQL_TYPE_LONGLONG: u8 = 8;
 pub const MYSQL_TYPE_DATE: u8 = 10;
 pub const MYSQL_TYPE_DATETIME: u8 = 12;
+/// DECIMAL/NUMERIC 的 binary 协议类型码（基线不支持，显式报 1235）
+pub const MYSQL_TYPE_NEWDECIMAL: u8 = 246;
 pub const MYSQL_TYPE_BLOB: u8 = 252;
 pub const MYSQL_TYPE_VAR_STRING: u8 = 253;
+pub const MYSQL_TYPE_STRING: u8 = 254;
 
 /// utf8_general_ci（文本列）
 pub const UTF8_GENERAL_CI: u16 = 33;

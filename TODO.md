@@ -89,5 +89,18 @@
 
 - [x] **SQ16 MySQL wire e2e 基线**
   - 完成（2026-12-12）：`crates/dendro-mywire/tests/e2e.rs` 覆盖 handshake、
-    native password 成功/失败、COM_QUERY 文本结果集、PING、prepared 显式 1047、
-    查询错误 ERR 映射。
+    native password 成功/失败、COM_QUERY 文本结果集、PING、PREPARE 引擎错误映射、
+    查询错误 ERR 映射。（原「prepared 显式 1047」由 SQ17 的服务端预编译取代。）
+
+- [x] **SQ17 MySQL server-side prepared statements（基线）**
+  - 完成（2026-12-12）：`crates/dendro-mywire/src/prepared.rs` + `query.rs`。
+    每连接 stmt 表（id 从 1 起）、COM_STMT_PREPARE/EXECUTE/CLOSE/RESET；
+    EXECUTE 解码核心类型 binary 参数（TINY/SHORT/LONG/LONGLONG/FLOAT/DOUBLE/
+    STRING/BLOB/DATE/DATETIME/TIMESTAMP，NULL bitmap 优先），结果按 binary
+    row（0x00 + NULL bitmap + 值）编码；不支持类型回 ERR 1235 "42000"，
+    未知 stmt_id 回 ERR 1243 "HY000"。测试见
+    `crates/dendro-mywire/tests/prepared.rs`（8 例）。
+  - 已知缺口（**不宣称完整 MySQL 兼容**）：`COM_STMT_SEND_LONG_DATA` 显式
+    回 1235；游标（COM_STMT_FETCH）；DECIMAL/NEWDECIMAL 参数；unsigned
+    BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TLS（SQ2）。
+  - 验收（剩余）：真实引擎 `WireSession` 下 JDBC/Connector 冒烟（依赖 SQ1）。

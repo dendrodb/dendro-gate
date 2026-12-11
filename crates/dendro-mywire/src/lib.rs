@@ -5,16 +5,22 @@
 //! - [`codec`]   —— 帧（3B 长度 + sequence_id）/ lenenc / OK / ERR / EOF 包
 //! - [`handshake`] —— v10 greeting、HandshakeResponse41 解析、AuthSwitchRequest
 //! - [`auth`]    —— mysql_native_password（SHA1 异或式）校验
-//! - [`query`]   —— COM_* 命令分发与 text 结果集编码
+//! - [`query`]   —— COM_* 命令分发与 text / binary 结果集编码
+//! - [`prepared`] —— 每连接预编译语句表 + binary 参数解码 / 结果行编码
 //! - [`column_def`] —— ColumnDefinition41 与 ColType → MySQL 类型码映射
 //!
 //! 能力协商：不宣告 CLIENT_DEPRECATE_EOF，统一走 EOF 包（SPEC 06 §3 简化）；
 //! 客户端按服务端宣告的能力回退，均兼容。
+//!
+//! 预编译语句基线：PREPARE/EXECUTE/CLOSE/RESET + 核心类型 binary 参数/结果；
+//! 尚未覆盖 COM_STMT_SEND_LONG_DATA（显式 1235）、游标 FETCH、unsigned
+//! 宽度全语义（u64 超 i64 报 1235）、DECIMAL 参数、TLS（见 TODO SQ17）。
 
 pub mod auth;
 pub mod codec;
 pub mod column_def;
 pub mod handshake;
+pub mod prepared;
 pub mod query;
 
 use dendro_sql::wire::{ConnSession, WireSession};
@@ -66,10 +72,12 @@ pub fn handle_connection<T: Read + Write>(
     if !handshake::handshake(&mut io, &cfg)? {
         return Ok(());
     }
+    // 每连接一张预编译语句表（stmt_id 1 起；连接结束随 session 一起丢弃）
+    let mut stmts = prepared::PreparedTable::new();
     loop {
         match io.read_packet(cfg.max_allowed_packet) {
             Ok(Some(pkt)) => {
-                let cont = query::dispatch(&mut io, sess.as_mut(), &pkt.payload, &cfg)?;
+                let cont = query::dispatch(&mut io, sess.as_mut(), &pkt.payload, &cfg, &mut stmts)?;
                 io.flush()?;
                 if !cont {
                     return Ok(()); // COM_QUIT / 协议错误

@@ -1,21 +1,30 @@
-//! 命令分发与 text 结果集编码 — SPEC 06 §3「命令 / COM_QUERY」。
+//! 命令分发与结果集编码 — SPEC 06 §3「命令 / COM_QUERY / 预编译语句」。
 //!
 //! 命令矩阵：COM_QUIT / COM_INIT_DB / COM_QUERY / COM_FIELD_LIST / COM_STATISTICS /
-//! COM_PING；COM_STMT_PREPARE 与未知命令 → ERR 1047 "08S01"（ER_UNKNOWN_COM_ERROR）。
+//! COM_PING；预编译语句 COM_STMT_PREPARE / EXECUTE / CLOSE / RESET
+//! （SEND_LONG_DATA 显式 1235）；其余未知命令 → ERR 1047 "08S01"。
 //!
 //! COM_QUERY：整段 SQL 交给 `sess.exec()`（多语句切分在引擎内，SPEC 10 §6；
 //! CLIENT_MULTI_STATEMENTS 下客户端也是逐条发 COM_QUERY）。多个 Output 时
 //! 除最后一个外置 SERVER_MORE_RESULTS_EXISTS，让客户端继续读。
+//!
+//! 预编译语句：每连接一张 [`PreparedTable`]（stmt_id 从 1 起），
+//! PREPARE 转发 `sess.prepare`，EXECUTE 解析 binary 参数后调
+//! `sess.exec_prepared` 一次；结果行按 binary protocol 编码（见
+//! [`crate::prepared`]）。基线范围见 crate 文档与 TODO「剩余缺口」。
 
 use crate::codec::{
     eof_packet, err_packet, ok_packet, write_lenenc_int, write_lenenc_str, Reader, WireIo,
     SERVER_MORE_RESULTS_EXISTS, SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS,
 };
 use crate::column_def::column_def_bytes;
+use crate::prepared::{
+    encode_binary_rows, read_execute_params, ParamError, PreparedStmt, PreparedTable,
+};
 use crate::MyConfig;
 use dendro_sql::wire::WireSession;
-use dendro_sql::SqlError;
 use dendro_sql::wire::{ColType, ColumnMeta, Output, RecordSet};
+use dendro_sql::SqlError;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -29,19 +38,33 @@ const COM_FIELD_LIST: u8 = 0x04;
 const COM_STATISTICS: u8 = 0x09;
 const COM_PING: u8 = 0x0e;
 const COM_STMT_PREPARE: u8 = 0x16;
+const COM_STMT_EXECUTE: u8 = 0x17;
+const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
+const COM_STMT_CLOSE: u8 = 0x19;
+const COM_STMT_RESET: u8 = 0x1a;
 
 const NULL_CELL: u8 = 0xFB;
+
+/// ERR 1243 (ER_UNKNOWN_STMT_HANDLER)
+const ER_UNKNOWN_STMT_HANDLER: u16 = 1243;
+/// ERR 1235 (ER_NOT_SUPPORTED_YET)
+const ER_NOT_SUPPORTED_YET: u16 = 1235;
+/// ERR 1064 (ER_PARSE_ERROR)：协议层参数包畸形时复用
+const ER_PARSE_ERROR: u16 = 1064;
 
 /// 全局命令计数（COM_STATISTICS 用）
 static QUESTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// 分发一个命令包（payload 含命令字节）。返回 `true` = 继续命令循环，
 /// `false` = 关闭连接（COM_QUIT / 空包）。
+///
+/// `stmts` 是每连接预编译语句表，由调用方在命令循环外持有。
 pub fn dispatch<T: Read + Write>(
     io: &mut WireIo<T>,
     sess: &mut dyn WireSession,
     payload: &[u8],
     cfg: &MyConfig,
+    stmts: &mut PreparedTable,
 ) -> io::Result<bool> {
     let Some(&cmd) = payload.first() else {
         io.write_packet(&err_packet(1047, "08S01", "empty command packet"))?;
@@ -64,12 +87,23 @@ pub fn dispatch<T: Read + Write>(
         COM_PING => {
             io.write_packet(&ok_packet(0, 0, status(sess, false), None))?;
         }
-        COM_STMT_PREPARE => {
-            // SPEC 06 §3「不支持」：JDBC 需 useServerPrepStmts=false + useLocalSessionState=true
+        COM_STMT_PREPARE => stmt_prepare(io, sess, body, stmts)?,
+        COM_STMT_EXECUTE => stmt_execute(io, sess, body, stmts)?,
+        COM_STMT_CLOSE => {
+            // 无响应；未知 id 也静默（协议规定）
+            if let Ok(id) = Reader::new(body).u32_le() {
+                if let Some(stmt) = stmts.remove(id) {
+                    sess.close_prepared(&stmt.name);
+                }
+            }
+        }
+        COM_STMT_RESET => stmt_reset(io, sess, body, stmts)?,
+        COM_STMT_SEND_LONG_DATA => {
+            // 基线不实现长期参数缓冲：显式拒绝，避免参数流与 EXECUTE 错位
             io.write_packet(&err_packet(
-                1047,
-                "08S01",
-                "prepared statements not supported, set useServerPrepStmts=false",
+                ER_NOT_SUPPORTED_YET,
+                "42000",
+                "COM_STMT_SEND_LONG_DATA is not supported; send the value in COM_STMT_EXECUTE",
             ))?;
         }
         _ => {
@@ -138,6 +172,172 @@ fn com_query<T: Read + Write>(
         }
     }
     Ok(())
+}
+
+/// COM_STMT_PREPARE：SQL = 剩余 payload；成功回 COM_STMT_PREPARE_OK，
+/// 随后参数定义 + EOF、结果列定义 + EOF（各自非空时）。
+fn stmt_prepare<T: Read + Write>(
+    io: &mut WireIo<T>,
+    sess: &mut dyn WireSession,
+    body: &[u8],
+    stmts: &mut PreparedTable,
+) -> io::Result<()> {
+    let sql = String::from_utf8_lossy(body).into_owned();
+    let id = stmts.alloc_id();
+    // MySQL 协议本身不给语句命名：生成连接内唯一名交给引擎
+    let name = format!("__mysql_stmt_{id}");
+    let meta = match sess.prepare(&name, &sql, &[]) {
+        Ok(meta) => meta,
+        Err(e) => {
+            io.write_packet(&err_from(&e))?;
+            return Ok(());
+        }
+    };
+    let num_params = meta.param_types.len();
+    let num_columns = meta.result_columns.len();
+    stmts.insert(
+        id,
+        PreparedStmt::new(name, meta.param_types.clone(), meta.result_columns.clone()),
+    );
+
+    // COM_STMT_PREPARE_OK:
+    // 0x00 | stmt_id(4) | num_columns(2) | num_params(2) | reserved(1)=0 | warnings(2)=0
+    let mut p = Vec::with_capacity(12);
+    p.push(0x00);
+    p.extend_from_slice(&id.to_le_bytes());
+    p.extend_from_slice(&(num_columns as u16).to_le_bytes());
+    p.extend_from_slice(&(num_params as u16).to_le_bytes());
+    p.push(0); // reserved_1
+    p.extend_from_slice(&0u16.to_le_bytes()); // warning_count
+    io.write_packet(&p)?;
+
+    if num_params > 0 {
+        for ty in &meta.param_types {
+            // 参数定义无名字，MySQL 惯例用 "?"
+            io.write_packet(&column_def_bytes(&ColumnMeta {
+                name: "?".into(),
+                ty: *ty,
+            }))?;
+        }
+        io.write_packet(&eof_packet(status(sess, false)))?;
+    }
+    if num_columns > 0 {
+        for col in &meta.result_columns {
+            io.write_packet(&column_def_bytes(col))?;
+        }
+        io.write_packet(&eof_packet(status(sess, false)))?;
+    }
+    Ok(())
+}
+
+/// COM_STMT_EXECUTE：
+/// `stmt_id(4) | flags(1) | iteration_count(4) | [null_bitmap | new_bound | types | values]`。
+/// 每次执行只调用一次 `sess.exec_prepared`。
+fn stmt_execute<T: Read + Write>(
+    io: &mut WireIo<T>,
+    sess: &mut dyn WireSession,
+    body: &[u8],
+    stmts: &mut PreparedTable,
+) -> io::Result<()> {
+    let mut r = Reader::new(body);
+    let stmt_id = match r.u32_le() {
+        Ok(v) => v,
+        Err(_) => return malformed_execute(io),
+    };
+    // flags（游标等）与 iteration_count（恒为 1）基线忽略
+    if r.u8().is_err() || r.u32_le().is_err() {
+        return malformed_execute(io);
+    }
+    let Some(stmt) = stmts.get_mut(stmt_id) else {
+        return unknown_stmt(io, stmt_id, "mysqld_stmt_execute");
+    };
+    let params = match read_execute_params(&mut r, stmt) {
+        Ok(p) => p,
+        Err(ParamError::Malformed) => return malformed_execute(io),
+        Err(ParamError::Unsupported(msg)) => {
+            io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
+            return Ok(());
+        }
+    };
+    let name = stmt.name.clone();
+    match sess.exec_prepared(&name, &params) {
+        // Command：与 COM_QUERY 一致，tag 作为 OK 的 info 附带
+        Ok(Output::Command { tag, affected }) => {
+            io.write_packet(&ok_packet(affected, 0, status(sess, false), Some(&tag)))?;
+        }
+        Ok(Output::Rows(rs)) => write_binary_result_set(io, sess, &rs)?,
+        Err(e) => io.write_packet(&err_from(&e))?,
+    }
+    Ok(())
+}
+
+/// COM_STMT_RESET：保留语句，清绑定类型，回 OK。
+fn stmt_reset<T: Read + Write>(
+    io: &mut WireIo<T>,
+    sess: &mut dyn WireSession,
+    body: &[u8],
+    stmts: &mut PreparedTable,
+) -> io::Result<()> {
+    let Ok(stmt_id) = Reader::new(body).u32_le() else {
+        io.write_packet(&err_packet(
+            ER_PARSE_ERROR,
+            "42000",
+            "malformed COM_STMT_RESET",
+        ))?;
+        return Ok(());
+    };
+    let Some(stmt) = stmts.get_mut(stmt_id) else {
+        return unknown_stmt(io, stmt_id, "mysqld_stmt_reset");
+    };
+    stmt.reset();
+    io.write_packet(&ok_packet(0, 0, status(sess, false), None))
+}
+
+fn malformed_execute<T: Read + Write>(io: &mut WireIo<T>) -> io::Result<()> {
+    io.write_packet(&err_packet(
+        ER_PARSE_ERROR,
+        "42000",
+        "malformed COM_STMT_EXECUTE payload",
+    ))
+}
+
+/// ERR 1243 "HY000"：客户端用了当前连接不存在的 stmt_id。
+fn unknown_stmt<T: Read + Write>(io: &mut WireIo<T>, id: u32, cmd: &str) -> io::Result<()> {
+    io.write_packet(&err_packet(
+        ER_UNKNOWN_STMT_HANDLER,
+        "HY000",
+        &format!("Unknown prepared statement handler ({id}) given to {cmd}"),
+    ))
+}
+
+/// binary 结果集：column_count lenenc → ColumnDefinition41×N → EOF →
+/// binary row（0x00 + NULL bitmap + 值）×M → EOF。
+///
+/// 行先全部编码成功再开始写；不支持的类型回 ERR 1235 作为**首个**响应包，
+/// 不会留下半截结果流。
+fn write_binary_result_set<T: Read + Write>(
+    io: &mut WireIo<T>,
+    sess: &dyn WireSession,
+    rs: &RecordSet,
+) -> io::Result<()> {
+    let rows = match encode_binary_rows(rs) {
+        Ok(rows) => rows,
+        Err(msg) => {
+            io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
+            return Ok(());
+        }
+    };
+    let mut buf = Vec::with_capacity(9);
+    write_lenenc_int(&mut buf, rs.columns.len() as u64);
+    io.write_packet(&buf)?;
+    for col in &rs.columns {
+        io.write_packet(&column_def_bytes(col))?;
+    }
+    io.write_packet(&eof_packet(status(sess, false)))?;
+    for row in &rows {
+        io.write_packet(row)?;
+    }
+    io.write_packet(&eof_packet(status(sess, false)))
 }
 
 /// text 结果集：column_count lenenc → ColumnDefinition41×N → EOF → 行×M → EOF

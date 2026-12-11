@@ -144,7 +144,7 @@ fn handshake_query_ping_and_quit() {
 }
 
 #[test]
-fn access_denied_and_prepared_rejection() {
+fn access_denied_and_prepare_error_mapping() {
     let cfg = MyConfig {
         password: Some("secret".into()),
         ..MyConfig::default()
@@ -155,13 +155,15 @@ fn access_denied_and_prepared_rejection() {
     assert_eq!(code, 1045, "ER_ACCESS_DENIED_ERROR");
     worker.join().expect("worker");
 
-    // Trusted connection: prepared statements are explicitly unsupported.
+    // Trusted connection: the mock engine rejects PREPARE with 08S01, which
+    // must be translated to a MySQL ERR packet (not 1047 "unknown command").
     let (mut client, worker, ok) = connect(MyConfig::default(), None);
     assert_eq!(ok.1[0], 0x00);
     write_packet(&mut client, 0, &[0x16, b's', b'e', b'l', b'e', b'c', b't', b' ', b'1']);
     let (_, err) = read_packet(&mut client);
     assert_eq!(err[0], 0xFF);
-    assert_eq!(u16::from_le_bytes([err[1], err[2]]), 1047);
+    assert_eq!(u16::from_le_bytes([err[1], err[2]]), 1105);
+    assert_eq!(&err[4..9], b"HY000");
     write_packet(&mut client, 0, &[0x01]);
     worker.join().expect("worker");
 }
