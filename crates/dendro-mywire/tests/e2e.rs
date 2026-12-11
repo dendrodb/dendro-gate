@@ -240,3 +240,23 @@ fn reset_connection_acknowledges_and_resets_session() {
     write_packet(&mut client, 0, &[0x01]);
     worker.join().expect("worker");
 }
+
+#[test]
+fn change_user_is_explicitly_unsupported() {
+    let (mut client, worker, ok) = connect(MyConfig::default(), None);
+    assert_eq!(ok.1[0], 0x00);
+    // user  + auth len + db  + charset + plugin （内容不解析）
+    let mut body = vec![0x11];
+    body.extend(b"bob\0");
+    body.push(0);
+    body.extend(b"app\0");
+    body.extend(45u16.to_le_bytes());
+    body.push(0);
+    write_packet(&mut client, 0, &body);
+    let (_, err) = read_packet(&mut client);
+    assert_eq!(err[0], 0xFF);
+    assert_eq!(u16::from_le_bytes([err[1], err[2]]), 1235);
+    assert_eq!(&err[4..9], b"42000");
+    write_packet(&mut client, 0, &[0x01]);
+    worker.join().expect("worker");
+}

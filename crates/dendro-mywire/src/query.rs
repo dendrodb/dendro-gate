@@ -51,6 +51,7 @@ const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
 const COM_STMT_CLOSE: u8 = 0x19;
 const COM_STMT_RESET: u8 = 0x1a;
 const COM_STMT_FETCH: u8 = 0x1c;
+const COM_CHANGE_USER: u8 = 0x11;
 const COM_RESET_CONNECTION: u8 = 0x1f;
 
 const NULL_CELL: u8 = 0xFB;
@@ -112,6 +113,10 @@ pub fn dispatch<T: Read + Write>(
         COM_STMT_RESET => stmt_reset(io, sess, body, stmts)?,
         COM_STMT_SEND_LONG_DATA => stmt_send_long_data(io, body, stmts)?,
         COM_STMT_FETCH => stmt_fetch(io, sess, body, stmts)?,
+        COM_CHANGE_USER => {
+            // 需要以原握手 scramble 重新认证；v1 未实现，显式拒绝。
+            io.write_packet(&err_packet(1235, "42000", "COM_CHANGE_USER is not supported"))?;
+        }
         COM_RESET_CONNECTION => {
             // 会话重置：关闭全部预编译语句并交还引擎清空会话状态。
             for (_, stmt) in stmts.take_all() {
