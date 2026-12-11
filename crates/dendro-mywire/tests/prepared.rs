@@ -362,6 +362,25 @@ fn reset_keeps_statement_and_requires_rebinding() {
 }
 
 #[test]
+fn reset_connection_drops_statements_and_ids() {
+    let mut c = Conn::new();
+    let prep = c.cmd(&prepare_payload("SELECT ?"));
+    let ok = &prep[0];
+    assert_eq!(ok[0], 0x00, "COM_STMT_PREPARE_OK");
+    let stmt_id = u32::from_le_bytes([ok[1], ok[2], ok[3], ok[4]]);
+    assert_eq!(c.table.len(), 1);
+
+    let ack = c.cmd(&[0x1f]); // COM_RESET_CONNECTION
+    assert_eq!(ack.len(), 1);
+    assert_eq!(ack[0][0], 0x00, "OK packet");
+    assert!(c.table.is_empty(), "prepared statements closed by reset");
+    assert!(c.mock.sql_of.is_empty(), "engine saw close_prepared");
+
+    let packets = c.cmd(&exec_payload(stmt_id, &[0], 0, &[], &[]));
+    assert_eq!(err_code(&packets[0]), 1243, "unknown statement after reset");
+}
+
+#[test]
 fn command_output_maps_to_ok_packet() {
     let mut c = Conn::new();
     let packets = c.cmd(&prepare_payload("INSERT INTO t VALUES (?)"));
