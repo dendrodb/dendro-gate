@@ -104,3 +104,7 @@
     回 1235；游标（COM_STMT_FETCH）；DECIMAL/NEWDECIMAL 参数；unsigned
     BIGINT 超出 i64 范围；BLOB/文本 charset 区分；TLS（SQ2）。
   - 验收（剩余）：真实引擎 `WireSession` 下 JDBC/Connector 冒烟（依赖 SQ1）。
+
+- [x] **SQ18 wire fuzz 基线**
+  - 完成（2026-12-12）：PG `fuzz_decoders`（随机/变异 startup、消息）与 MySQL
+    `fuzz_codec`（Reader/lenenc/handshake/read_packet）各 2000–3000 例，断言不 panic。
