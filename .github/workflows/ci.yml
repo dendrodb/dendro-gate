@@ -23,5 +23,7 @@ jobs:
             target
           key: dendro-gate-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: dendro-gate-${{ runner.os }}-
+      - name: install psql (driver smoke)
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - name: cargo test (PG/MySQL wire + decoders + fuzz)
         run: cargo test --locked --workspace
