@@ -75,3 +75,8 @@
 - [ ] **SQ14 仓名决策（dendro-gate → ?）**
   - 候选：`dendro-gate` / `sqlgate` / `sqlwg`；需用户确认后改 GitHub 仓名与本地面向。
   - 验收：名称 ADR + remote/文档/CI 更新。
+
+- [x] **SQ15 wire 契约测试：SSLRequest / CancelRequest**
+  - 完成（2026-12-12）：`crates/dendro-pgwire/tests/wire_contract.rs` 覆盖
+    SSLRequest→`N` 后继续 startup、CancelRequest 关闭且不发 ReadyForQuery。
+  - 对应 `dendro-ir/spec/wire.allium` 的 TLS/Cancel 边界。
