@@ -1,22 +1,4 @@
-emit	SELECT DISTINCT t1.id, t1.a FROM t1, t2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH cte AS (SELECT 1 AS x INTERSECT SELECT 1) SELECT a.x, b.x FROM cte a, cte b WHERE a.x = b.x	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH cte AS (SELECT 1 AS x UNION SELECT 2 EXCEPT SELECT 2) SELECT a.x, b.x FROM cte a, cte b WHERE a.x = b.x	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH cte AS (SELECT 1 AS x UNION SELECT 2 UNION SELECT 3) SELECT a.x, b.x FROM cte a, cte b WHERE a.x = b.x ORDER BY 1	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH t AS (SELECT 1 as x UNION SELECT 2 UNION SELECT 3) SELECT a.x, b.x, c.x FROM t a, t b, t c WHERE a.x = 1 AND b.x = 2 AND c.x = 3	legalization failed: target `sqlite-3.50` rejected 2 op(s): std.const: target profile has no capability entry (capability tables must be explicit); std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH t AS (SELECT 1 as x UNION SELECT 2) SELECT * FROM t as a, t as b ORDER BY 1, 2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH t AS (SELECT 1 as x) SELECT * FROM t, t as t2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH t1 AS (SELECT 1 as x), t2 AS (SELECT 2 as y) SELECT * FROM t1, t2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH t1 AS MATERIALIZED (SELECT 1 as a), t2 AS NOT MATERIALIZED (SELECT 2 as b), t3 AS (SELECT 3 as c) SELECT * FROM t1, t2, t3	legalization failed: target `sqlite-3.50` rejected 2 op(s): std.const: target profile has no capability entry (capability tables must be explicit); std.const: target profile has no capability entry (capability tables must be explicit)
-emit	WITH t1(a) AS (SELECT 1), t2(b) AS (SELECT 2) SELECT a, b FROM t1, t2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select * from users, products limit 1	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select first_name, price from users, products limit 1	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select u.first_name from users u join products as p where 0 limit 5	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select u.first_name, p.name from users u join products as p where 1 limit 5	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select u.first_name, p.name from users u left join products as p where false limit 1	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select u.first_name, p.name from users u left join products as p where u.id = p.id or u.first_name = p.name limit 2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select users.first_name, products.name from users join products where products.id = 1 limit 2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	select users.first_name, products.name from users join products where users.id = 1 limit 2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
-emit	with sub1 as ( select name as sus_name from products where name = 'cap' ), sub2 as ( select concat('no ', name) as truthful_name from products where name = 'cap' ) select sub1.sus_name, sub2.truthful_name from sub1 join sub2	legalization failed: target `sqlite-3.50` rejected 1 op(s): std.const: target profile has no capability entry (capability tables must be explicit)
+emit	SELECT -1.7976931348623157E+308 - 1e308 -- f64::MIN - 1e308	target `sqlite-3.50` cannot emit this query: cannot decode query plan: unsupported plan op `std.comment`
 lower	SELECT '-4' << '2'	unsupported SQLite SQL: expression operator TK_LSHIFT in P3a at 1:8-19
 lower	SELECT '1' << '2'	unsupported SQLite SQL: expression operator TK_LSHIFT in P3a at 1:8-18
 lower	SELECT '8' << '-2'	unsupported SQLite SQL: expression operator TK_LSHIFT in P3a at 1:8-19
@@ -151,6 +133,7 @@ lower	SELECT name, max(price) OVER (ORDER BY name, id) AS rolling_max FROM produ
 lower	SELECT name, max(price) OVER (PARTITION BY price) FROM products ORDER BY rowid	unsupported SQLite SQL: window function (OVER) at 1:14-17
 lower	SELECT name, max(rowid) OVER (PARTITION BY price) FROM products ORDER BY name	unsupported SQLite SQL: window function (OVER) at 1:14-17
 lower	SELECT name, sum(price) OVER "foo bar" FROM products WINDOW "foo bar" AS (PARTITION BY id) ORDER BY name	unsupported SQLite SQL: WINDOW clause at 1:1-1
+lower	SELECT name, sum(price) OVER win1, max(price) OVER win1 FROM products WINDOW win1 AS (PARTITION BY id), win1 AS (PARTITION BY price) ORDER BY name	unsupported SQLite SQL: WINDOW clause at 1:1-1
 lower	SELECT non_existent_func(*) OVER (PARTITION BY price) FROM products	unsupported SQLite SQL: window function (OVER) at 1:8-25
 lower	SELECT non_existent_func(name) OVER (PARTITION BY price) FROM products	unsupported SQLite SQL: window function (OVER) at 1:8-25
 lower	SELECT p.name, sub.funny_name FROM products p JOIN ( select id, concat(name, '-lol') as funny_name from products ) sub USING (id) LIMIT 3	unsupported SQLite SQL: JOIN ... USING (not aligned with the v1 Plan shape) at 1:127-129
@@ -227,7 +210,7 @@ lower	WITH cte AS (SELECT x, y FROM t) SELECT CAST(TOTAL(y) AS INTEGER), x, x FR
 lower	WITH cte AS (VALUES (1), (2), (3)) SELECT * FROM cte t1 INNER JOIN cte t2 ON t1.column1 = t2.column1 ORDER BY 1, 2	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH cte(col0) AS (SELECT * FROM t1) DELETE FROM t2 WHERE x = 1	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
 lower	WITH cte(col0) AS (SELECT * FROM t1) UPDATE t2 SET y = 'no' WHERE x = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH cte1(x) AS (VALUES(1)) SELECT * FROM cte1(7)	unsupported SQLite SQL: table-valued function in FROM at 1:43-47
+lower	WITH cte1(x) AS (VALUES(1)) SELECT * FROM cte1(7)	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH empty AS (SELECT a FROM t WHERE 0) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM empty)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
 lower	WITH high_orders AS (SELECT * FROM orders WHERE amount > 100) SELECT * FROM orders WHERE id IN (SELECT id FROM high_orders) ORDER BY id	unsupported SQLite SQL: IN (SELECT ...) subquery at 1:1-92
 lower	WITH k AS (SELECT 42 AS v) INSERT INTO tc VALUES (1, 5) ON CONFLICT(id) DO UPDATE SET c = (SELECT v FROM k)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
@@ -245,12 +228,12 @@ lower	WITH t AS (SELECT 1 as x UNION SELECT 2) SELECT * FROM t WHERE NOT EXISTS 
 lower	WITH t AS (SELECT 1 as x) SELECT * FROM t WHERE EXISTS (SELECT 1 FROM t WHERE x = 1)	unsupported SQLite SQL: expression operator TK_EXISTS in P3a at 1:1-1
 lower	WITH t AS (SELECT 1 as x) SELECT t.x, (SELECT MAX(x) FROM t) as mx FROM t	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH t AS (SELECT 5) SELECT (WITH t AS (SELECT 7) SELECT (SELECT * FROM t)), (WITH t AS (SELECT 7) SELECT 7 IN (SELECT * FROM t)) FROM t	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH t AS (WITH t AS (SELECT 7) SELECT (SELECT * FROM t)), u AS (WITH u AS (SELECT 8) SELECT 1 WHERE EXISTS (SELECT * FROM u)) SELECT * FROM t, u	unsupported SQLite SQL: expression operator TK_EXISTS in P3a at 1:1-1
+lower	WITH t AS (WITH t AS (SELECT 7) SELECT (SELECT * FROM t)), u AS (WITH u AS (SELECT 8) SELECT 1 WHERE EXISTS (SELECT * FROM u)) SELECT * FROM t, u	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH t AS (WITH t AS (SELECT 7) SELECT * FROM (SELECT * FROM t)) SELECT * FROM (SELECT * FROM t)	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH t AS MATERIALIZED (SELECT random() as r) SELECT (SELECT r FROM t) = (SELECT r FROM t) as same	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH t(p, o, val) AS ( VALUES ('x', 1, 'a'), ('x', 1, 'b'), ('x', 2, 'c'), ('y', 1, 'd'), ('y', 1, 'e') ) SELECT p, o, row_number(*) OVER (PARTITION BY p ORDER BY o), count(*) OVER (PARTITION BY p ORDER BY o) FROM t ORDER BY p, 3	unsupported SQLite SQL: window function (OVER) at 1:168-173
-lower	WITH t(v) AS ( VALUES (3), (1), (2) ) SELECT v, row_number() OVER () FROM t ORDER BY 2	unsupported SQLite SQL: window function (OVER) at 1:49-59
-lower	WITH t(v) AS ( VALUES (3), (1), (2) ) SELECT v, row_number() OVER (ORDER BY v) FROM t ORDER BY v	unsupported SQLite SQL: window function (OVER) at 1:49-59
+lower	WITH t(p, o, val) AS ( VALUES ('x', 1, 'a'), ('x', 1, 'b'), ('x', 2, 'c'), ('y', 1, 'd'), ('y', 1, 'e') ) SELECT p, o, row_number(*) OVER (PARTITION BY p ORDER BY o), count(*) OVER (PARTITION BY p ORDER BY o) FROM t ORDER BY p, 3	unsupported SQLite SQL: VALUES query at 1:1-1
+lower	WITH t(v) AS ( VALUES (3), (1), (2) ) SELECT v, row_number() OVER () FROM t ORDER BY 2	unsupported SQLite SQL: VALUES query at 1:1-1
+lower	WITH t(v) AS ( VALUES (3), (1), (2) ) SELECT v, row_number() OVER (ORDER BY v) FROM t ORDER BY v	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH t1 AS (SELECT 1 as x), t2 AS (SELECT 2 as x) SELECT * FROM t1 WHERE x < (SELECT x FROM t2)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH targets AS (SELECT 1 as v UNION ALL SELECT 3) UPDATE t SET b = -b WHERE a IN (SELECT v FROM targets)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
 lower	WITH test AS (SELECT 1 as x, 2 as y) INSERT INTO t VALUES ((SELECT x FROM test), (SELECT y FROM test))	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
@@ -272,7 +255,7 @@ lower	WITH vals AS (SELECT 2 as x) DELETE FROM t WHERE x IN (SELECT x FROM vals)
 lower	WITH vals AS (SELECT a, b FROM t WHERE a = 2) UPDATE t SET b = (SELECT b FROM vals) WHERE a = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
 lower	WITH w AS ( SELECT u.*, max(age) OVER (PARTITION BY zipcode) AS zmax FROM users u ) SELECT first_name, last_name, zmax FROM w ORDER BY first_name, last_name LIMIT 5	unsupported SQLite SQL: window function (OVER) at 1:25-28
 lower	WITH w AS ( SELECT u.*, max(age) OVER win1 AS zmax FROM users u WINDOW win1 AS (PARTITION BY zipcode) ) SELECT first_name, last_name, zmax FROM w ORDER BY first_name, last_name LIMIT 5	unsupported SQLite SQL: WINDOW clause at 1:1-1
-lower	WITH x AS (SELECT (SELECT c0) AS c0 FROM t0) SELECT max(1) OVER (), (SELECT count(*) FROM x AS a, x AS b)	unsupported SQLite SQL: window function (OVER) at 1:53-56
+lower	WITH x AS (SELECT (SELECT c0) AS c0 FROM t0) SELECT max(1) OVER (), (SELECT count(*) FROM x AS a, x AS b)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT * FROM nosuchtab) SELECT a FROM t WHERE a IN (SELECT 1)	unsupported SQLite SQL: IN (SELECT ...) subquery at 1:1-60
 lower	WITH x AS (SELECT 0 AS a UNION SELECT 1) SELECT x.a, (SELECT (SELECT y.a FROM x AS y WHERE y.a = t0.c0) FROM t0) FROM x	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT 1 a), y AS (SELECT a FROM x) SELECT (SELECT a FROM y)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
@@ -295,14 +278,14 @@ lower	WITH x AS (SELECT nosuch FROM t) UPDATE t SET a = (SELECT 2)	unsupported S
 lower	WITH x AS (SELECT nosuch FROM t) UPDATE t SET a = a + 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
 lower	WITH x AS (SELECT nosuch FROM t) VALUES ((SELECT 3))	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t), y AS (SELECT * FROM x) SELECT (SELECT 1)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH x AS MATERIALIZED (SELECT (SELECT c0) AS c0 FROM t0) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: subquery in FROM at 1:1-1
+lower	WITH x AS MATERIALIZED (SELECT (SELECT c0) AS c0 FROM t0) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS MATERIALIZED (SELECT 0 AS a) SELECT (SELECT (SELECT a FROM x WHERE a = t0.c0) FROM t0) IS NULL, (SELECT a FROM x)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS MATERIALIZED (SELECT 0 AS a) SELECT a, (SELECT (SELECT a FROM x WHERE a = t0.c0) FROM t0) FROM x	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS MATERIALIZED (SELECT 0 AS a), y AS MATERIALIZED (SELECT a FROM x) SELECT a, (SELECT (SELECT a FROM y WHERE a = t0.c0) FROM t0) IS NULL FROM y	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS MATERIALIZED (SELECT 0) SELECT (SELECT 1 FROM t0 GROUP BY c0 HAVING EXISTS (SELECT * FROM x)) IS NULL FROM x	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS MATERIALIZED (SELECT 0) SELECT count(*) FROM x WHERE EXISTS (SELECT 1 FROM t0 GROUP BY c0 HAVING EXISTS (SELECT * FROM x))	unsupported SQLite SQL: expression operator TK_EXISTS in P3a at 1:1-1
-lower	WITH x AS MATERIALIZED (SELECT c0 FROM t0 WHERE EXISTS (SELECT t0.c0)) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: subquery in FROM at 1:1-1
-lower	WITH x AS MATERIALIZED (SELECT t0.c0 IN (SELECT c0) AS c0 FROM t0) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: subquery in FROM at 1:1-1
+lower	WITH x AS MATERIALIZED (SELECT c0 FROM t0 WHERE EXISTS (SELECT t0.c0)) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: expression operator TK_EXISTS in P3a at 1:1-1
+lower	WITH x AS MATERIALIZED (SELECT t0.c0 IN (SELECT c0) AS c0 FROM t0) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: IN (SELECT ...) subquery at 1:1-37
 lower	select * from ( select name, price from products where name = 'hat' ) sub join products p on sub.name = p.name	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	select * from ( select name, price from products where name = 'hat' ) sub1 join ( select price from products where name = 'hat' ) sub2 on sub1.price = sub2.price	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	select * from ( select price, price + 1.0, name from products where name = 'hat' )	unsupported SQLite SQL: subquery in FROM at 1:1-1
@@ -355,7 +338,8 @@ lower	select u.id, u2.id, p.id from users u natural join products p join users u
 lower	select upper(sub.loud_name) as loudest_name from ( select concat(name, '!!!') as loud_name from products order by name limit 3 ) sub	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	with cte as ( select p.name as foo, u.first_name as bar from products p join users u using (id) ) select foo, bar from cte limit 3	unsupported SQLite SQL: JOIN ... USING (not aligned with the v1 Plan shape) at 1:93-95
 lower	with sub as ( select price, price + 1.0, name from products where name = 'hat' ) select sub.* from sub	unsupported SQLite SQL: qualified wildcard `table.*` (P3a) at 1:89-94
-lower-panic	SELECT name, sum(price) OVER win1, max(price) OVER win1 FROM products WINDOW win1 AS (PARTITION BY id), win1 AS (PARTITION BY price) ORDER BY name
+reparse	WITH t AS (SELECT 1 as x UNION SELECT 2 UNION SELECT 3) SELECT a.x, b.x, c.x FROM t a, t b, t c WHERE a.x = 1 AND b.x = 2 AND c.x = 3	unsupported SQLite SQL: subquery in FROM at 1:1-1
+reparse	WITH t1 AS MATERIALIZED (SELECT 1 as a), t2 AS NOT MATERIALIZED (SELECT 2 as b), t3 AS (SELECT 3 as c) SELECT * FROM t1, t2, t3	unsupported SQLite SQL: subquery in FROM at 1:1-1
 reparse	select * from users u join users u2 on u.id=u2.id join products p on u2.id = p.id limit 3	unsupported SQLite SQL: subquery in FROM at 1:1-1
 reparse	select u.first_name, p.name, p2.name from users u left join products p on p.name = u.first_name join products p2 on length(p2.name) > 8 where u.first_name = 'Franklin'	unsupported SQLite SQL: subquery in FROM at 1:1-1
 reparse	select u.first_name, p.name, u2.first_name from users u left join products as p on 0 join users u2 on 1 limit 5	unsupported SQLite SQL: subquery in FROM at 1:1-1

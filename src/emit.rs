@@ -162,11 +162,30 @@ pub fn emit_target_sql(
 /// The operand of `std.return`, i.e. the query value the module actually
 /// returns.  Single-function query modules are the P4b2 input contract.
 fn returned_root(module: &Module) -> Option<ValueId> {
-    module
-        .ops
-        .iter()
-        .find(|op| op.name == "std.return")
-        .and_then(|op| op.operands.first().copied())
+    // Use the function body's entry block terminator; CTE body regions also
+    // contain std.return ops and must not shadow the outer query root.
+    for function in &module.functions {
+        let Some(region) = module.regions.get(function.body.0 as usize) else {
+            continue;
+        };
+        let Some(&block_id) = region.blocks.first() else {
+            continue;
+        };
+        let Some(terminator) = module
+            .blocks
+            .get(block_id.0 as usize)
+            .and_then(|block| block.terminator)
+        else {
+            continue;
+        };
+        let op = &module.ops[terminator.0 as usize];
+        if op.name == "std.return" {
+            if let Some(value) = op.operands.first() {
+                return Some(*value);
+            }
+        }
+    }
+    None
 }
 
 /// Follow hint wrapper ops down to the underlying relation.  A hint op carries

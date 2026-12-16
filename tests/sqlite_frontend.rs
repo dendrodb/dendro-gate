@@ -289,9 +289,8 @@ fn comma_cross_and_bare_join_use_true_predicate() {
         assert_eq!(join.operands.len(), 3);
         assert_eq!(attr_str(join, "kind"), kind);
         let on = defining_op(&module, join.operands[2]);
-        assert_eq!(on.name, "std.const", "ON should be std.const for `{sql}`");
-        assert_eq!(attr_str(on, "kind"), "bool");
-        assert_eq!(attr_str(on, "value"), "true");
+        assert_eq!(on.name, "std.bool_literal", "ON should be std.bool_literal for `{sql}`");
+        assert_eq!(on.attrs.get("value"), Some(&dendro_ir::Attr::Bool(true)));
     }
 }
 

@@ -58,14 +58,17 @@ use sqlparser::ast::Expr;
 use crate::ssa_bridge::expr_from_ssa;
 
 const FILTER_OP: &str = "std.filter";
-const BINARY_OP: &str = "std.binary";
+const LOGIC_OP: &str = "std.logic";
+const COMPARE_OP: &str = "std.compare";
+const ARITH_OP: &str = "std.arith";
+const CONCAT_OP: &str = "std.concat";
+const FIELD_OP: &str = "std.field";
 const NESTED_OP: &str = "std.nested";
 const IS_NULL_OP: &str = "std.is_null";
 const AND: &str = "AND";
 
 const IN_LIST_OP: &str = "std.in_list";
 const LITERAL_OP: &str = "std.literal";
-const COLUMN_OP: &str = "std.column";
 const SCAN_OP: &str = "std.scan";
 const PROJECT_OP: &str = "std.project";
 const SORT_OP: &str = "std.sort";
@@ -159,7 +162,7 @@ fn reorder_one_filter(module: &mut Module, block: BlockId, filter: OpId) -> Resu
     for (_, _, conjunct) in ranked.into_iter().skip(1) {
         let (op, results) = module.add_op(
             block,
-            BINARY_OP,
+            LOGIC_OP,
             vec![acc, conjunct],
             vec![Type::Bool],
             and_attrs(),
@@ -208,7 +211,7 @@ fn split_conjuncts_inner(
         return Ok(());
     };
     match op.name.as_str() {
-        BINARY_OP if is_and(op)? => {
+        LOGIC_OP if is_and(op)? => {
             let left = operand(op, 0)?;
             let right = operand(op, 1)?;
             split_conjuncts(module, left, out, visiting)?;
@@ -231,7 +234,7 @@ fn rank(module: &Module, value: ValueId) -> Result<u8, String> {
         return Ok(3);
     };
     match op.name.as_str() {
-        BINARY_OP => match binary_op_text(op)? {
+        COMPARE_OP => match binary_op_text(op)? {
             "=" => Ok(0),
             ">" | ">=" | "<" | "<=" => Ok(1),
             _ => Ok(3),
@@ -243,16 +246,17 @@ fn rank(module: &Module, value: ValueId) -> Result<u8, String> {
 }
 
 fn is_and(op: &Operation) -> Result<bool, String> {
-    Ok(binary_op_text(op)? == AND)
+    Ok(op.name == LOGIC_OP && binary_op_text(op)? == AND)
 }
 
 fn binary_op_text(op: &Operation) -> Result<&str, String> {
     match op.attrs.get("op") {
         Some(Attr::Str(text)) => Ok(text),
         Some(other) => Err(format!(
-            "`{BINARY_OP}` op has a non-string `op` attribute: {other:?}"
+            "`{}` op has a non-string `op` attribute: {other:?}",
+            op.name
         )),
-        None => Err(format!("`{BINARY_OP}` op is missing the `op` attribute")),
+        None => Err(format!("`{}` op is missing the `op` attribute", op.name)),
     }
 }
 
@@ -468,7 +472,7 @@ impl InListRewriter<'_> {
             return Ok(value);
         };
         match name.as_str() {
-            BINARY_OP => {
+            LOGIC_OP | COMPARE_OP | ARITH_OP | CONCAT_OP => {
                 self.require_arity(op_id, 2)?;
                 self.rewrite_children(block, op_id, value, &operands)?;
                 Ok(value)
@@ -637,7 +641,7 @@ impl InListRewriter<'_> {
             }
             None => return Err(format!("`{LITERAL_OP}` op is missing the `kind` attribute")),
         };
-        if kind != "number" {
+        if !matches!(kind.as_str(), "number" | "int" | "integer") {
             return Ok(None);
         }
         let text = match op.attrs.get("value") {
@@ -682,12 +686,24 @@ impl InListRewriter<'_> {
         op_text: &str,
         rhs: ValueId,
     ) -> Result<(OpId, ValueId), String> {
-        let attrs = BTreeMap::from([("op".to_string(), Attr::Str(op_text.to_string()))]);
+        let (op_name, ty) = if matches!(op_text, "AND" | "OR") {
+            (LOGIC_OP, Type::Bool)
+        } else if matches!(op_text, "=" | "<>" | "!=" | ">" | ">=" | "<" | "<=") {
+            (COMPARE_OP, Type::Bool)
+        } else if op_text == "||" {
+            (CONCAT_OP, Type::Other(EXPR_TYPE.to_string()))
+        } else {
+            (ARITH_OP, Type::Other(EXPR_TYPE.to_string()))
+        };
+        let mut attrs = BTreeMap::new();
+        if op_name != CONCAT_OP {
+            attrs.insert("op".to_string(), Attr::Str(op_text.to_string()));
+        }
         let (op_id, results) = self.module.add_op(
             block,
-            BINARY_OP,
+            op_name,
             vec![lhs, rhs],
-            vec![Type::Bool],
+            vec![ty],
             attrs,
             Vec::new(),
         );
@@ -937,7 +953,7 @@ fn walk_eq_pairs(
         let Some(op) = defining_op(module, value)? else {
             return Ok(());
         };
-        if op.name != BINARY_OP {
+        if !matches!(op.name.as_str(), LOGIC_OP | COMPARE_OP) {
             return Ok(());
         }
         match binary_op_text(op)? {
@@ -984,7 +1000,7 @@ fn first_column(
         let Some(op) = defining_op(module, value)? else {
             return Ok(None);
         };
-        if op.name == COLUMN_OP {
+        if op.name == FIELD_OP {
             return Ok(Some(column_path(op)?));
         }
         for &operand_value in &op.operands {
@@ -1004,12 +1020,12 @@ fn column_path(op: &Operation) -> Result<String, String> {
         Some(Attr::Int(raw)) if *raw >= 0 => *raw as usize,
         Some(other) => {
             return Err(format!(
-                "`{COLUMN_OP}` op has a non-negative-integer `part_len` attribute expected, got {other:?}"
+                "`{FIELD_OP}` op has a non-negative-integer `part_len` attribute expected, got {other:?}"
             ));
         }
         None => {
             return Err(format!(
-                "`{COLUMN_OP}` op is missing the `part_len` attribute"
+                "`{FIELD_OP}` op is missing the `part_len` attribute"
             ));
         }
     };
@@ -1020,12 +1036,12 @@ fn column_path(op: &Operation) -> Result<String, String> {
             Some(Attr::Str(value)) => parts.push(value.to_ascii_lowercase()),
             Some(other) => {
                 return Err(format!(
-                    "`{COLUMN_OP}` op has a non-string `{attr}` attribute: {other:?}"
+                    "`{FIELD_OP}` op has a non-string `{attr}` attribute: {other:?}"
                 ));
             }
             None => {
                 return Err(format!(
-                    "`{COLUMN_OP}` op is missing the `{attr}` attribute"
+                    "`{FIELD_OP}` op is missing the `{attr}` attribute"
                 ));
             }
         }
@@ -1073,7 +1089,7 @@ fn collect_copyable(
         let Some(op) = defining_op(module, value)? else {
             return Ok(());
         };
-        if op.name != BINARY_OP {
+        if !matches!(op.name.as_str(), LOGIC_OP | COMPARE_OP) {
             return Ok(());
         }
         let op_text = binary_op_text(op)?;
@@ -1126,17 +1142,17 @@ fn compound_column(module: &Module, value: ValueId) -> Result<Option<String>, St
     let Some(op) = defining_op(module, value)? else {
         return Ok(None);
     };
-    if op.name != COLUMN_OP {
+    if op.name != FIELD_OP {
         return Ok(None);
     }
     match op.attrs.get("part_len") {
         Some(Attr::Int(2)) => Ok(Some(column_path(op)?)),
         Some(Attr::Int(_)) => Ok(None),
         Some(other) => Err(format!(
-            "`{COLUMN_OP}` op has a non-integer `part_len` attribute: {other:?}"
+            "`{FIELD_OP}` op has a non-integer `part_len` attribute: {other:?}"
         )),
         None => Err(format!(
-            "`{COLUMN_OP}` op is missing the `part_len` attribute"
+            "`{FIELD_OP}` op is missing the `part_len` attribute"
         )),
     }
 }
@@ -1229,7 +1245,7 @@ fn inject_copy(
             }
 
             let block = block_containing(module, target_op_id)?;
-            let (column_op, column) = add_column(module, block, &target_col)?;
+            let (column_op, column) = add_column(module, block, input, &target_col)?;
             let (literal_op, literal) = add_number_literal(module, block, pred.val)?;
             let (compare_op, compare) = add_binary(module, block, column, pred.op, literal)?;
             let (and_op, and) = add_binary(module, block, old_pred, AND, compare)?;
@@ -1249,7 +1265,7 @@ fn inject_copy(
         }
         SCAN_OP => {
             let block = block_containing(module, join)?;
-            let (column_op, column) = add_column(module, block, &target_col)?;
+            let (column_op, column) = add_column(module, block, target, &target_col)?;
             let (literal_op, literal) = add_number_literal(module, block, pred.val)?;
             let (compare_op, compare) = add_binary(module, block, column, pred.op, literal)?;
             let (filter_op, results) = module.add_op(
@@ -1277,16 +1293,19 @@ fn inject_copy(
 fn add_column(
     module: &mut Module,
     block: BlockId,
+    input: ValueId,
     column: &str,
 ) -> Result<(OpId, ValueId), String> {
     let attrs = BTreeMap::from([
         ("part_len".to_string(), Attr::Int(1)),
         ("part.0.value".to_string(), Attr::Str(column.to_string())),
+        ("name".to_string(), Attr::Str(column.to_string())),
+        ("col_id".to_string(), Attr::Int(0)),
     ]);
     let (op_id, results) = module.add_op(
         block,
-        COLUMN_OP,
-        Vec::new(),
+        FIELD_OP,
+        vec![input],
         vec![Type::Other(EXPR_TYPE.to_string())],
         attrs,
         Vec::new(),
@@ -1324,12 +1343,29 @@ fn add_binary(
     op_text: &str,
     rhs: ValueId,
 ) -> Result<(OpId, ValueId), String> {
-    let attrs = BTreeMap::from([("op".to_string(), Attr::Str(op_text.to_string()))]);
+    let op_name = if matches!(op_text, "AND" | "OR") {
+        LOGIC_OP
+    } else if op_text == "||" {
+        CONCAT_OP
+    } else if matches!(op_text, "=" | "<>" | "!=" | ">" | ">=" | "<" | "<=") {
+        COMPARE_OP
+    } else {
+        ARITH_OP
+    };
+    let mut attrs = BTreeMap::new();
+    if op_name != CONCAT_OP {
+        attrs.insert("op".to_string(), Attr::Str(op_text.to_string()));
+    }
+    let ty = if matches!(op_name, LOGIC_OP | COMPARE_OP) {
+        Type::Bool
+    } else {
+        Type::Other(EXPR_TYPE.to_string())
+    };
     let (op_id, results) = module.add_op(
         block,
-        BINARY_OP,
+        op_name,
         vec![lhs, rhs],
-        vec![Type::Bool],
+        vec![ty],
         attrs,
         Vec::new(),
     );
@@ -1945,7 +1981,7 @@ fn collect_columns(
         let Some(op) = defining_op(module, value)? else {
             return Ok(());
         };
-        if op.name == COLUMN_OP {
+        if op.name == FIELD_OP {
             columns.push(column_path(op)?);
             return Ok(());
         }

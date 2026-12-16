@@ -493,8 +493,9 @@ fn core_plan_positions_use_typed_ops_and_never_std_expr() {
         "std.semi_join",
         "std.project",
         "std.sort",
-        "std.column",
-        "std.binary",
+        "std.field",
+        "std.arith",
+        "std.compare",
         "std.literal",
         "std.case",
     ] {

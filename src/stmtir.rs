@@ -1060,6 +1060,7 @@ fn catalog_table() -> crate::catalog::TableDef {
             generated: false,
             collation: None,
         }],
+        constraints: dendro_ir::meta::TableConstraints::default(),
         primary_key: vec!["id".into()],
         indexes: vec![],
         value_types: vec![],

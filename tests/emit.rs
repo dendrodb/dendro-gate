@@ -258,13 +258,20 @@ fn std_upsert_has_no_emission_and_fails_explicitly() {
     for target in ["pg-16", "sqlite-3.50"] {
         let err = emit_target_sql(&module, root, target, MigrationPolicy::default())
             .expect_err("upsert DML emission is P4b2 out of scope");
-        // The capability recipe is not a registered op yet, so P4b1 refuses it
-        // as an explicit UnsupportedRecipe instead of silently emitting SELECT.
+        // Legalization now rewrites the recipe to pg.insert_on_conflict /
+        // sqlite.on_conflict; the legacy plan decoder has no DML emission, so
+        // the failure stays explicit rather than emitting SELECT.
         match err {
+            EmitError::Unsupported { detail, .. } => {
+                assert!(
+                    detail.contains("insert_on_conflict") || detail.contains("on_conflict"),
+                    "{target}: {detail}"
+                );
+            }
             EmitError::Legalize(LegalizeError::UnsupportedRecipe { op, .. }) => {
                 assert_eq!(op, "std.upsert");
             }
-            other => panic!("expected UnsupportedRecipe for `{target}`, got {other:?}"),
+            other => panic!("expected explicit unsupported upsert for `{target}`, got {other:?}"),
         }
     }
 }
