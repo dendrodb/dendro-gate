@@ -1,6 +1,7 @@
 {
   "corpus": "../dendro-parse/tests/corpus/sqlite_regress_sample.json",
   "dialect": "sqlite",
+  "emitted": 453,
   "explicit_unsupported": 1941,
   "parse_error": 3,
   "samples": [],

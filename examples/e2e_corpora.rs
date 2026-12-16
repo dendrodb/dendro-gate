@@ -27,6 +27,7 @@ fn without_spans(module: &Module) -> Module {
 struct Counts {
     total: usize,
     supported: usize,
+    emitted: usize,
     explicit_unsupported: usize,
     parse_error: usize,
     silent_loss: usize,
@@ -38,6 +39,7 @@ impl Counts {
         Self {
             total: 0,
             supported: 0,
+            emitted: 0,
             explicit_unsupported: 0,
             parse_error: 0,
             silent_loss: 0,
@@ -80,6 +82,7 @@ fn run_row(dialect: SqlDialect, target: &str, sql: &str, counts: &mut Counts) {
         counts.sample("silent_loss", sql, "gateway result has no SQL");
         return;
     };
+    counts.emitted += 1;
     let (module2, _root2) = match prepare(emitted, dialect, Mode::Frontend, MigrationPolicy::default()) {
         Ok(prepared) => match (prepared.module, prepared.root) {
             (Some(module), Some(root)) => (module, root),
@@ -167,8 +170,8 @@ fn main() {
         run_row(dialect.0, dialect.1, sql, &mut counts);
     }
     let summary = format!(
-        "{} total={} supported={} explicit_unsupported={} parse_error={} silent_loss={}",
-        args[0], counts.total, counts.supported, counts.explicit_unsupported, counts.parse_error, counts.silent_loss
+        "{} total={} supported={} emitted={} explicit_unsupported={} parse_error={} silent_loss={}",
+        args[0], counts.total, counts.supported, counts.emitted, counts.explicit_unsupported, counts.parse_error, counts.silent_loss
     );
     println!("{summary}");
     for (kind, sample) in &counts.samples {
@@ -182,6 +185,7 @@ fn main() {
         map.insert("corpus".into(), serde_json::Value::String(args[1].clone()));
         map.insert("total".into(), counts.total.into());
         map.insert("supported".into(), counts.supported.into());
+        map.insert("emitted".into(), counts.emitted.into());
         map.insert("explicit_unsupported".into(), counts.explicit_unsupported.into());
         map.insert("parse_error".into(), counts.parse_error.into());
         map.insert("silent_loss".into(), counts.silent_loss.into());

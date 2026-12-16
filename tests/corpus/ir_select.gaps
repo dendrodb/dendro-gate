@@ -155,46 +155,46 @@ lower	SELECT u.first_name, count(*) OVER (PARTITION BY u.city ORDER BY u.first_n
 lower	SELECT x''	unsupported SQLite SQL: expression operator TK_BLOB in P3a at 1:8-11
 lower	SELECT x'6C696D626F'	unsupported SQLite SQL: expression operator TK_BLOB in P3a at 1:8-21
 lower	SELECT x'F09FA680'	unsupported SQLite SQL: expression operator TK_BLOB in P3a at 1:8-19
-lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 1000 ) INSERT INTO saved SELECT x, printf('value-%d', x), x - 500 FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 2000 ) INSERT INTO clear_me SELECT x, printf('name-%d', x), x - 1000 FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 2000 ) INSERT INTO counted SELECT x, printf('name-%d', x), x - 1000 FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 600 ) INSERT INTO churn SELECT x, zeroblob(400), printf('tag-%d', x % 7) FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH RECURSIVE c(x) AS ( VALUES(601) UNION ALL SELECT x + 1 FROM c WHERE x < 640 ) INSERT INTO churn SELECT x, zeroblob(400), printf('tag-%d', x % 7) FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH a AS (SELECT 1 as x), b AS (SELECT x + 10 FROM a) INSERT INTO t SELECT * FROM b	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH a AS (SELECT 1 as x), b AS (SELECT x FROM a) DELETE FROM t WHERE x IN (SELECT x FROM b)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
+lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 1000 ) INSERT INTO saved SELECT x, printf('value-%d', x), x - 500 FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-148
+lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 2000 ) INSERT INTO clear_me SELECT x, printf('name-%d', x), x - 1000 FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-151
+lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 2000 ) INSERT INTO counted SELECT x, printf('name-%d', x), x - 1000 FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-150
+lower	WITH RECURSIVE c(x) AS ( VALUES(1) UNION ALL SELECT x + 1 FROM c WHERE x < 600 ) INSERT INTO churn SELECT x, zeroblob(400), printf('tag-%d', x % 7) FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-155
+lower	WITH RECURSIVE c(x) AS ( VALUES(601) UNION ALL SELECT x + 1 FROM c WHERE x < 640 ) INSERT INTO churn SELECT x, zeroblob(400), printf('tag-%d', x % 7) FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-157
+lower	WITH a AS (SELECT 1 as x), b AS (SELECT x + 10 FROM a) INSERT INTO t SELECT * FROM b	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-85
+lower	WITH a AS (SELECT 1 as x), b AS (SELECT x FROM a) DELETE FROM t WHERE x IN (SELECT x FROM b)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-93
 lower	WITH a AS (SELECT 1 x), b AS (SELECT 2 y) SELECT (SELECT t1.x), (SELECT t2.y) FROM a t1, b t2	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH a AS (SELECT 10 AS x), b AS (SELECT 20 AS y) SELECT (SELECT x FROM a), (SELECT y FROM b)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH a AS (SELECT 2 as x), b AS (SELECT x FROM a) UPDATE t SET b = b + 100 WHERE a IN (SELECT x FROM b)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH a AS (SELECT 2 as x), b AS (SELECT x FROM a) UPDATE t SET x = x * 100 WHERE x IN (SELECT x FROM b)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH a AS (SELECT 2 as x), b AS (SELECT x FROM a) UPDATE t SET b = b + 100 WHERE a IN (SELECT x FROM b)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-104
+lower	WITH a AS (SELECT 2 as x), b AS (SELECT x FROM a) UPDATE t SET x = x * 100 WHERE x IN (SELECT x FROM b)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-104
 lower	WITH a AS (SELECT 5 AS x), b AS (SELECT x * 2 AS y FROM a) SELECT (SELECT y FROM b)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH a(y) AS (SELECT 1), b AS (SELECT (SELECT y)) SELECT * FROM b	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH c AS (SELECT 'x' as v) UPDATE t SET a = 99 WHERE b IN (SELECT v FROM c)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 0 as v) UPDATE t SET b = (SELECT v FROM c)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH c AS (SELECT 'x' as v) UPDATE t SET a = 99 WHERE b IN (SELECT v FROM c)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-77
+lower	WITH c AS (SELECT 0 as v) UPDATE t SET b = (SELECT v FROM c)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-61
 lower	WITH c AS (SELECT 0 c0 FROM(SELECT*FROM t)x) SELECT*FROM(SELECT*FROM c,c c2 JOIN(SELECT 1)u ON c2.c0=0)y	unsupported SQLite SQL: subquery in FROM at 1:1-1
-lower	WITH c AS (SELECT 1 UNION SELECT 2 UNION SELECT 3) INSERT INTO t SELECT * FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 1 as id, 100 as newval) UPDATE t SET a = (SELECT newval FROM c), b = 0 WHERE a = (SELECT id FROM c)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 1 as target, 'new' as replacement) UPDATE t SET b = (SELECT replacement FROM c) WHERE a = (SELECT target FROM c) RETURNING *	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 1 as v) UPDATE t SET b = 99 WHERE a IN (SELECT v FROM c)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 1 as v) UPDATE t SET b = b + 50 WHERE a IN (SELECT v FROM c) RETURNING a, b	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 1 as x) INSERT INTO t SELECT * FROM c	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
+lower	WITH c AS (SELECT 1 UNION SELECT 2 UNION SELECT 3) INSERT INTO t SELECT * FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-81
+lower	WITH c AS (SELECT 1 as id, 100 as newval) UPDATE t SET a = (SELECT newval FROM c), b = 0 WHERE a = (SELECT id FROM c)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-118
+lower	WITH c AS (SELECT 1 as target, 'new' as replacement) UPDATE t SET b = (SELECT replacement FROM c) WHERE a = (SELECT target FROM c) RETURNING *	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-143
+lower	WITH c AS (SELECT 1 as v) UPDATE t SET b = 99 WHERE a IN (SELECT v FROM c)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-75
+lower	WITH c AS (SELECT 1 as v) UPDATE t SET b = b + 50 WHERE a IN (SELECT v FROM c) RETURNING a, b	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-94
+lower	WITH c AS (SELECT 1 as x) INSERT INTO t SELECT * FROM c	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-56
 lower	WITH c AS (SELECT 1 x) SELECT (SELECT c.x) FROM c	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH c AS (SELECT 1 x) SELECT (SELECT c.x) FROM c t	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH c AS (SELECT 1 x) SELECT (SELECT t.x) FROM c t	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH c AS (SELECT 1 x, 2 y) SELECT (SELECT t.x), (SELECT t.y) FROM c t	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH c AS (SELECT 100 AS val) SELECT id, (SELECT val FROM c) AS const FROM tbl ORDER BY id	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH c AS (SELECT 2 as v) DELETE FROM t WHERE a IN (SELECT v FROM c)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 2 as v) DELETE FROM t WHERE a IN (SELECT v FROM c) RETURNING a, b	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c AS (SELECT 42 as x) INSERT INTO t SELECT * FROM c RETURNING x	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
+lower	WITH c AS (SELECT 2 as v) DELETE FROM t WHERE a IN (SELECT v FROM c)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-69
+lower	WITH c AS (SELECT 2 as v) DELETE FROM t WHERE a IN (SELECT v FROM c) RETURNING a, b	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-84
+lower	WITH c AS (SELECT 42 as x) INSERT INTO t SELECT * FROM c RETURNING x	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-69
 lower	WITH c AS (SELECT 5 AS x) SELECT * FROM (SELECT (SELECT x FROM c), (SELECT x))	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH c AS (SELECT 5 AS x) SELECT * FROM (SELECT 1) JOIN (SELECT x WHERE EXISTS (SELECT 1 FROM c))	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH c AS (SELECT 5 AS x) SELECT * FROM (SELECT c.x WHERE EXISTS (SELECT 1 FROM c))	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH c AS (SELECT 5 AS x) SELECT * FROM (SELECT x WHERE EXISTS (SELECT 1 FROM c))	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH c AS (SELECT 5 AS x) SELECT * FROM (SELECT x, (SELECT x), (SELECT count(*) FROM c) FROM c)	unsupported SQLite SQL: subquery in FROM at 1:1-1
-lower	WITH c AS (SELECT 999 as v) UPDATE t SET b = 0 WHERE a IN (SELECT v FROM c)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c(v) AS (SELECT 42) UPDATE t SET b = (SELECT v FROM c) WHERE a = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c(v) AS (SELECT 9) UPDATE t SET a = (SELECT v FROM c) WHERE a = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c(v) AS (SELECT 9) UPDATE t SET a = (SELECT v FROM c) WHERE a = 1 RETURNING a, b	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH c(v) AS (SELECT 9) UPDATE t SET a = c.v	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH c AS (SELECT 999 as v) UPDATE t SET b = 0 WHERE a IN (SELECT v FROM c)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-76
+lower	WITH c(v) AS (SELECT 42) UPDATE t SET b = (SELECT v FROM c) WHERE a = 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-72
+lower	WITH c(v) AS (SELECT 9) UPDATE t SET a = (SELECT v FROM c) WHERE a = 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-71
+lower	WITH c(v) AS (SELECT 9) UPDATE t SET a = (SELECT v FROM c) WHERE a = 1 RETURNING a, b	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-86
+lower	WITH c(v) AS (SELECT 9) UPDATE t SET a = c.v	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-45
 lower	WITH c(x) AS (SELECT 1) SELECT * FROM c WHERE EXISTS (SELECT 1 WHERE x > 0)	unsupported SQLite SQL: expression operator TK_EXISTS in P3a at 1:1-1
 lower	WITH cats AS (SELECT DISTINCT cat FROM items WHERE cat = 'a') SELECT * FROM items WHERE cat IN (SELECT cat FROM cats) ORDER BY id	unsupported SQLite SQL: IN (SELECT ...) subquery at 1:1-92
 lower	WITH cte AS (SELECT 'outer' AS src) SELECT * FROM (WITH cte AS (SELECT 'inner' AS src) SELECT * FROM cte)	unsupported SQLite SQL: subquery in FROM at 1:1-1
@@ -208,15 +208,15 @@ lower	WITH cte AS (SELECT 100 AS v) SELECT v, (WITH cte AS (SELECT 200 AS v) SEL
 lower	WITH cte AS (SELECT x FROM cte_shadow_t WHERE x = 1) SELECT * FROM cte UNION ALL SELECT * FROM (WITH cte AS (SELECT x FROM cte_shadow_t WHERE x = 2) SELECT * FROM cte)	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH cte AS (SELECT x, y FROM t) SELECT CAST(TOTAL(y) AS INTEGER), x, x FROM cte WHERE x > 999	unsupported SQLite SQL: aggregate function `TOTAL` (not modelled by the v1 aggregate plan) at 1:46-51
 lower	WITH cte AS (VALUES (1), (2), (3)) SELECT * FROM cte t1 INNER JOIN cte t2 ON t1.column1 = t2.column1 ORDER BY 1, 2	unsupported SQLite SQL: VALUES query at 1:1-1
-lower	WITH cte(col0) AS (SELECT * FROM t1) DELETE FROM t2 WHERE x = 1	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH cte(col0) AS (SELECT * FROM t1) UPDATE t2 SET y = 'no' WHERE x = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH cte(col0) AS (SELECT * FROM t1) DELETE FROM t2 WHERE x = 1	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-64
+lower	WITH cte(col0) AS (SELECT * FROM t1) UPDATE t2 SET y = 'no' WHERE x = 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-72
 lower	WITH cte1(x) AS (VALUES(1)) SELECT * FROM cte1(7)	unsupported SQLite SQL: VALUES query at 1:1-1
-lower	WITH empty AS (SELECT a FROM t WHERE 0) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM empty)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH empty AS (SELECT a FROM t WHERE 0) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM empty)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-92
 lower	WITH high_orders AS (SELECT * FROM orders WHERE amount > 100) SELECT * FROM orders WHERE id IN (SELECT id FROM high_orders) ORDER BY id	unsupported SQLite SQL: IN (SELECT ...) subquery at 1:1-92
-lower	WITH k AS (SELECT 42 AS v) INSERT INTO tc VALUES (1, 5) ON CONFLICT(id) DO UPDATE SET c = (SELECT v FROM k)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH low AS (SELECT 1 UNION SELECT 2), high AS (SELECT 4 UNION SELECT 5) DELETE FROM t WHERE x IN (SELECT * FROM low) OR x IN (SELECT * FROM high)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH odd AS (SELECT 1 UNION SELECT 3) DELETE FROM t WHERE x IN (SELECT * FROM odd)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH snapshot AS (SELECT a, b FROM t WHERE b > 15) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM snapshot)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH k AS (SELECT 42 AS v) INSERT INTO tc VALUES (1, 5) ON CONFLICT(id) DO UPDATE SET c = (SELECT v FROM k)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-108
+lower	WITH low AS (SELECT 1 UNION SELECT 2), high AS (SELECT 4 UNION SELECT 5) DELETE FROM t WHERE x IN (SELECT * FROM low) OR x IN (SELECT * FROM high)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-147
+lower	WITH odd AS (SELECT 1 UNION SELECT 3) DELETE FROM t WHERE x IN (SELECT * FROM odd)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-83
+lower	WITH snapshot AS (SELECT a, b FROM t WHERE b > 15) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM snapshot)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-106
 lower	WITH sub AS ( select id, concat(name, '-lol') as funny_name from products ) SELECT p.name, sub.funny_name FROM products p JOIN sub USING (id) LIMIT 3	unsupported SQLite SQL: JOIN ... USING (not aligned with the v1 Plan shape) at 1:139-141
 lower	WITH sub AS ( select id, concat(name, '-lol') as funny_name from products limit 3 ) SELECT p.name, sub.funny_name FROM products p JOIN sub USING (id)	unsupported SQLite SQL: JOIN ... USING (not aligned with the v1 Plan shape) at 1:147-149
 lower	WITH sub AS ( select id, concat(name, '-lol') as funny_name from products limit 3 ) SELECT p.name, sub.funny_name FROM products p JOIN sub USING (id) LIMIT 2	unsupported SQLite SQL: JOIN ... USING (not aligned with the v1 Plan shape) at 1:147-149
@@ -235,47 +235,47 @@ lower	WITH t(p, o, val) AS ( VALUES ('x', 1, 'a'), ('x', 1, 'b'), ('x', 2, 'c'),
 lower	WITH t(v) AS ( VALUES (3), (1), (2) ) SELECT v, row_number() OVER () FROM t ORDER BY 2	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH t(v) AS ( VALUES (3), (1), (2) ) SELECT v, row_number() OVER (ORDER BY v) FROM t ORDER BY v	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH t1 AS (SELECT 1 as x), t2 AS (SELECT 2 as x) SELECT * FROM t1 WHERE x < (SELECT x FROM t2)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH targets AS (SELECT 1 as v UNION ALL SELECT 3) UPDATE t SET b = -b WHERE a IN (SELECT v FROM targets)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 1 as x, 2 as y) INSERT INTO t VALUES ((SELECT x FROM test), (SELECT y FROM test))	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 1 as x, 2 as y) INSERT INTO t VALUES (100) RETURNING (SELECT x FROM test), (SELECT y FROM test)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 10 as x) INSERT INTO t VALUES ((SELECT x FROM test)), ((SELECT x + 1 FROM test))	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 42 as x) INSERT INTO t VALUES ((SELECT x FROM test)) RETURNING (SELECT x + 1 FROM test)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 99 as x) DELETE FROM t WHERE a = 2 RETURNING (SELECT x FROM test)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 99 as x) INSERT INTO t VALUES ((SELECT x FROM test))	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 99 as x) INSERT INTO t VALUES (1) RETURNING (SELECT x FROM test)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH test AS (SELECT 99 as x) UPDATE t SET a = 10 WHERE a = 1 RETURNING (SELECT x FROM test)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH top AS (SELECT a FROM t ORDER BY b DESC LIMIT 2) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM top)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH totals AS (SELECT SUM(b) as s FROM t) UPDATE t SET b = (SELECT s FROM totals) WHERE a = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT 'new_b' as b, 'new_c' as c) UPDATE t SET b = (SELECT b FROM vals), c = (SELECT c FROM vals) WHERE a = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT 1 as x) DELETE FROM t WHERE x IN (SELECT x FROM vals)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT 1 as x) UPDATE t SET x = x + 10 WHERE x IN (SELECT x FROM vals)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT 1 as x) UPDATE t SET x = x + 100 WHERE x IN (SELECT x FROM vals) RETURNING x	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT 2 as v) DELETE FROM t WHERE x IN (SELECT v FROM vals) AND y IN (SELECT v * 10 FROM vals)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT 2 as x) DELETE FROM t WHERE x IN (SELECT x FROM vals) RETURNING x	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH vals AS (SELECT a, b FROM t WHERE a = 2) UPDATE t SET b = (SELECT b FROM vals) WHERE a = 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH targets AS (SELECT 1 as v UNION ALL SELECT 3) UPDATE t SET b = -b WHERE a IN (SELECT v FROM targets)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-106
+lower	WITH test AS (SELECT 1 as x, 2 as y) INSERT INTO t VALUES ((SELECT x FROM test), (SELECT y FROM test))	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-103
+lower	WITH test AS (SELECT 1 as x, 2 as y) INSERT INTO t VALUES (100) RETURNING (SELECT x FROM test), (SELECT y FROM test)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-117
+lower	WITH test AS (SELECT 10 as x) INSERT INTO t VALUES ((SELECT x FROM test)), ((SELECT x + 1 FROM test))	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-102
+lower	WITH test AS (SELECT 42 as x) INSERT INTO t VALUES ((SELECT x FROM test)) RETURNING (SELECT x + 1 FROM test)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-109
+lower	WITH test AS (SELECT 99 as x) DELETE FROM t WHERE a = 2 RETURNING (SELECT x FROM test)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-87
+lower	WITH test AS (SELECT 99 as x) INSERT INTO t VALUES ((SELECT x FROM test))	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-74
+lower	WITH test AS (SELECT 99 as x) INSERT INTO t VALUES (1) RETURNING (SELECT x FROM test)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-86
+lower	WITH test AS (SELECT 99 as x) UPDATE t SET a = 10 WHERE a = 1 RETURNING (SELECT x FROM test)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-93
+lower	WITH top AS (SELECT a FROM t ORDER BY b DESC LIMIT 2) UPDATE t SET b = 0 WHERE a IN (SELECT a FROM top)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-104
+lower	WITH totals AS (SELECT SUM(b) as s FROM t) UPDATE t SET b = (SELECT s FROM totals) WHERE a = 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-95
+lower	WITH vals AS (SELECT 'new_b' as b, 'new_c' as c) UPDATE t SET b = (SELECT b FROM vals), c = (SELECT c FROM vals) WHERE a = 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-125
+lower	WITH vals AS (SELECT 1 as x) DELETE FROM t WHERE x IN (SELECT x FROM vals)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-75
+lower	WITH vals AS (SELECT 1 as x) UPDATE t SET x = x + 10 WHERE x IN (SELECT x FROM vals)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-85
+lower	WITH vals AS (SELECT 1 as x) UPDATE t SET x = x + 100 WHERE x IN (SELECT x FROM vals) RETURNING x	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-98
+lower	WITH vals AS (SELECT 2 as v) DELETE FROM t WHERE x IN (SELECT v FROM vals) AND y IN (SELECT v * 10 FROM vals)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-110
+lower	WITH vals AS (SELECT 2 as x) DELETE FROM t WHERE x IN (SELECT x FROM vals) RETURNING x	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-87
+lower	WITH vals AS (SELECT a, b FROM t WHERE a = 2) UPDATE t SET b = (SELECT b FROM vals) WHERE a = 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-96
 lower	WITH w AS ( SELECT u.*, max(age) OVER (PARTITION BY zipcode) AS zmax FROM users u ) SELECT first_name, last_name, zmax FROM w ORDER BY first_name, last_name LIMIT 5	unsupported SQLite SQL: window function (OVER) at 1:25-28
 lower	WITH w AS ( SELECT u.*, max(age) OVER win1 AS zmax FROM users u WINDOW win1 AS (PARTITION BY zipcode) ) SELECT first_name, last_name, zmax FROM w ORDER BY first_name, last_name LIMIT 5	unsupported SQLite SQL: WINDOW clause at 1:1-1
 lower	WITH x AS (SELECT (SELECT c0) AS c0 FROM t0) SELECT max(1) OVER (), (SELECT count(*) FROM x AS a, x AS b)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT * FROM nosuchtab) SELECT a FROM t WHERE a IN (SELECT 1)	unsupported SQLite SQL: IN (SELECT ...) subquery at 1:1-60
 lower	WITH x AS (SELECT 0 AS a UNION SELECT 1) SELECT x.a, (SELECT (SELECT y.a FROM x AS y WHERE y.a = t0.c0) FROM t0) FROM x	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT 1 a), y AS (SELECT a FROM x) SELECT (SELECT a FROM y)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH x AS (SELECT 1 as id), y AS (SELECT 99 as val) UPDATE t SET b = (SELECT val FROM y) WHERE a IN (SELECT id FROM x)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH x AS (SELECT 1 as id), y AS (SELECT 99 as val) UPDATE t SET b = (SELECT val FROM y) WHERE a IN (SELECT id FROM x)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-119
 lower	WITH x AS (SELECT 2 a) SELECT (WITH z AS (SELECT a FROM x) SELECT a FROM z)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT 3 a), y AS (SELECT (WITH z AS (SELECT a FROM x) SELECT a FROM z) b) SELECT * FROM y	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT 4 a) SELECT sum(a) OVER w FROM x WINDOW w AS (ORDER BY (SELECT a FROM x))	unsupported SQLite SQL: WINDOW clause at 1:1-1
-lower	WITH x AS (SELECT nosuch FROM t) DELETE FROM t WHERE a = 7	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH x AS (SELECT nosuch FROM t) DELETE FROM t WHERE a IN (SELECT 7)	unsupported SQLite statement `DELETE`: the SQLite frontend only lowers a single SELECT
-lower	WITH x AS (SELECT nosuch FROM t) INSERT INTO t SELECT (SELECT 5)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH x AS (SELECT nosuch FROM t) INSERT INTO t VALUES (6)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
-lower	WITH x AS (SELECT nosuch FROM t) INSERT INTO t VALUES (7) RETURNING (SELECT 8)	unsupported SQLite statement `INSERT`: the SQLite frontend only lowers a single SELECT
+lower	WITH x AS (SELECT nosuch FROM t) DELETE FROM t WHERE a = 7	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-59
+lower	WITH x AS (SELECT nosuch FROM t) DELETE FROM t WHERE a IN (SELECT 7)	unsupported SQLite SQL: statement `DELETE`: the SQLite frontend only lowers a single SELECT at 1:1-69
+lower	WITH x AS (SELECT nosuch FROM t) INSERT INTO t SELECT (SELECT 5)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-65
+lower	WITH x AS (SELECT nosuch FROM t) INSERT INTO t VALUES (6)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-58
+lower	WITH x AS (SELECT nosuch FROM t) INSERT INTO t VALUES (7) RETURNING (SELECT 8)	unsupported SQLite SQL: statement `INSERT`: the SQLite frontend only lowers a single SELECT at 1:1-79
 lower	WITH x AS (SELECT nosuch FROM t) SELECT (SELECT 1 FROM x)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t) SELECT (SELECT 1)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t) SELECT * FROM t, (SELECT 2)	unsupported SQLite SQL: subquery in FROM at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t) SELECT a FROM t LIMIT (SELECT 1)	unsupported SQLite SQL: LIMIT with a non-integer constant (P3a requires an integer literal) at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t) SELECT a FROM t ORDER BY (SELECT 1)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t) SELECT count(*) FROM t HAVING (SELECT 1)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
-lower	WITH x AS (SELECT nosuch FROM t) UPDATE t SET a = (SELECT 2)	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
-lower	WITH x AS (SELECT nosuch FROM t) UPDATE t SET a = a + 1	unsupported SQLite statement `UPDATE`: the SQLite frontend only lowers a single SELECT
+lower	WITH x AS (SELECT nosuch FROM t) UPDATE t SET a = (SELECT 2)	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-61
+lower	WITH x AS (SELECT nosuch FROM t) UPDATE t SET a = a + 1	unsupported SQLite SQL: statement `UPDATE`: the SQLite frontend only lowers a single SELECT at 1:1-56
 lower	WITH x AS (SELECT nosuch FROM t) VALUES ((SELECT 3))	unsupported SQLite SQL: VALUES query at 1:1-1
 lower	WITH x AS (SELECT nosuch FROM t), y AS (SELECT * FROM x) SELECT (SELECT 1)	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1
 lower	WITH x AS MATERIALIZED (SELECT (SELECT c0) AS c0 FROM t0) SELECT * FROM (SELECT (SELECT c0 FROM x))	unsupported SQLite SQL: expression operator TK_SELECT in P3a at 1:1-1

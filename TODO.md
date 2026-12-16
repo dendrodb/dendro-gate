@@ -67,9 +67,14 @@
 
 ## P1 — 前端与协议完整性
 
-- [ ] **SQ7 WS1：dendro-parse AST → Plan IR lowering**
-  - 现状：HANDOFF WS1 待做；当前 pin 的 dendro-ir 落后 142 commits。
-  - 验收：SQLite/PG 各一组 lowering 端到端；G0 golden/奇偶双基线零漂移。
+- [x] **SQ7 WS1：dendro-parse AST → Plan IR lowering**（2026-12-17 收口）
+  - 完成：pin 已对齐 dendro-ir `e4bd121` / dendro-parse `e6047eb`；关系算子
+    IR 桥（`ssa_bridge`/`ssa_passes`）与三方 lowering 打通；同方言 Gateway
+    改为从 IR 经 `emit_ir.rs` 重构 SQL（保留注释/MySQL hint）；PG/MySQL/SLT
+    源进入统一 pipeline；G0/golden/奇偶基线与全量测试零回归。
+  - 遗留边界：仅已登记核心子集可重构，其余显式 `Unsupported`/0A000，见
+    `docs/E2E-RECONSTRUCT.md` §5 与 `reports/e2e/*.json`。
+  - 验收：SQLite/PG/MySQL/SLT 端到端语料报告 `silent_loss=0`；既有门禁零漂移。
 
 - [ ] **SQ8 WS4–WS8：validate enforce、PG/MySQL/SQLite 发射、统计进优化器**
   - 现状：HANDOFF 中 WS4/WS5/WS6/WS8 未完成；WS2/WS3 已完成。
@@ -85,19 +90,34 @@
   - 验收：每租户限流/审计/指标导出；压测与长稳。
 
 - [ ] **SQ11 版本与 conformance**
-  - 现状：dendro-ir/dendro-parse 均以 git rev 钉住且落后；无 AST/IR/wire 版本矩阵。
-  - 试验（2026-12-12）：dendro-parse 升到 ir `788e813` 后 API 仅差
-    `TableDef.constraints`，但 lowering 验证失败——新 IR 为关系算子模型，
-    `std.column`/`std.binary`/`std.cte` 已删除。结论：升级须伴随 lowering/emit
-    迁移与 conformance 对拍，不能只改 rev。
-  - 验收：升级 SOP + 三方 conformance CI + 关系算子迁移对拍。
+  - 现状：dendro-ir/dendro-parse 均以 git rev 钉住；无 AST/IR/wire 版本矩阵。
+  - [x] 2026-12-17 pin/迁移对齐：dendro-ir `e4bd121`（含 `std.comment`/
+    `std.neg`/`std.pos` + 关系算子模型）、dendro-parse `e6047eb`；gate
+    bridge/passes/emitter/pipeline 全部迁移，关系算子迁移对拍与 9 份语料
+    e2e 报告通过（`silent_loss=0`）。
+  - [ ] 剩余：AST/IR/wire 显式版本字段、升级 SOP、三方 conformance CI 矩阵。
+  - 验收：升级 SOP + 三方 conformance CI + 关系算子迁移对拍（迁移对拍已
+    达成，CI/版本字段待补）。
 
 ## 新方向（2026-12-11）
 
-- [ ] **SQ12 Level 1：SQL→IR→SQL canonical 一致**
-  - 目标：归一化空白/注释后语句完全一致；未改写语句可回放原文（依赖 dendro-parse
-    提供 source span），但不要求字节级一致。
-  - 验收：canonical roundtrip 测试；改写语句结构等价。
+- [x] **SQ12 Level 1：SQL→IR→SQL canonical 一致**（2026-12-17 升级收口）
+  - 目标已升级为 Phase-1 IR 可重构：空白/大小写/格式可规范化，但注释、
+    MySQL `/*+ */` 提示、词法变体与方言构造必须结构化编码进 IR；禁止存
+    原始 SQL 回放；不支持构造失败关闭。
+  - 完成：`std.comment`/`mysql.optimizer_hint` + `emit_ir.rs`；PG/MySQL/
+    SQLite/SLT(Duck smoke) 9 份语料报告 `silent_loss=0`；根/内部注释与
+    hint 保留测试；`docs/E2E-RECONSTRUCT.md`。
+  - 残留显式边界：支持子集外构造返回 `Unsupported`/parse_error（报告已分类）；
+    不承诺字节级原样。
+  - 验收：canonical roundtrip 测试 + 改写结构等价（IR 忽略 span 相等）满足。
+
+- [x] **SQ15 Phase-1 SQL e2e 语料门禁**
+  - 交付：`examples/e2e_corpora.rs` + `scripts/e2e_corpora.sh`；报告含
+    `total/supported/emitted/explicit_unsupported/parse_error/silent_loss`；
+    `tests/e2e_reports.rs` 校验分类守恒与失败关闭；SLT(Duck) smoke 纳入同口径
+    （DuckDB 专有语法显式分类，0 silent loss）。
+  - 结果：9 份报告全 `silent_loss=0`，详见 `docs/E2E-RECONSTRUCT.md` §3。
 
 - [ ] **SQ13 wire 参考实现对齐**
   - 参考：`~/src.db/materialize/src/pgwire`、`~/src.db/readonly.refer/postgresql`、

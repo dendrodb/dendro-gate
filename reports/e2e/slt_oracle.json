@@ -1,6 +1,7 @@
 {
   "corpus": "../dendro-parse/tests/corpus/slt_oracle.json",
   "dialect": "sqlite",
+  "emitted": 5,
   "explicit_unsupported": 216,
   "parse_error": 53,
   "samples": [],

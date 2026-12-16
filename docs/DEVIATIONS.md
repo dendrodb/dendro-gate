@@ -143,3 +143,42 @@
   不再报 “Values 无 FROM 常量输入”；**裸 Values（无投影）仍显式 Unsupported**。
 - IR 语料 checked **340 → 410**（gaps 435 → 365）；12 形状集加 `SELECT 1` / `SELECT 1+2` /
   `SELECT 1 UNION SELECT 2`。
+
+## D-34 关系算子 IR / trivia 迁移与统一 emit（2026-12-17）
+
+- 升级 pin：dendro-ir `e4bd121`（55 std ops，含 `std.comment`/`std.neg`/
+  `std.pos`；verifier/caps 更新），dendro-parse `e6047eb`（trivia 侧车 +
+  关系算子 lowering + keyword helper）。
+- `src/ssa_bridge.rs` / `src/ssa_passes.rs` 迁移到 `std.field`/`std.arith`/
+  `std.compare`/`std.logic`/`std.concat`/`std.not`/`std.neg`/`std.pos`/
+  `std.bool_literal`/region `std.cte`/`std.setop.kind`/`std.cast.target_type`；
+  解码兼容旧 op 供历史 IR 使用。
+- 新增 `src/emit_ir.rs`：纯 IR→SQL 方言发射器（PG/MySQL/SQLite），支持
+  `std.comment`/`mysql.optimizer_hint`、CTE、setop、JOIN、聚合、函数一元/
+  比较/逻辑、MySQL upsert、`CONVERT ... USING`；关键字感知标识符引号。
+- `pipeline.rs`：PG/MySQL/SLT 源统一进入 lowering；同方言 Gateway 走
+  `emit_ir_sql`（保留 trivia，`direct=true`），跨方言保留 legalize 路径。
+- 测试：gate 全量套件（含 `ir_e2e_reconstruct.rs`、`pipeline.rs` same-dialect
+  comments/hints）零失败；dendro-parse/slt 侧对应测试全绿。
+
+## D-35 语料 e2e 分类门禁（2026-12-17）
+
+- `examples/e2e_corpora.rs` + `scripts/e2e_corpora.sh` 对 9 个语料跑
+  `prepare(Gateway same-dialect) → emit_ir → prepare(Frontend)`，忽略 span
+  逐项比较 IR；报告 `reports/e2e/*.json` 含
+  `total/supported/emitted/explicit_unsupported/parse_error/silent_loss`。
+- 结果全部 `silent_loss=0`（PG 1785/2516、MySQL 667/4557、SQLite 2234/2397、
+  SLT oracle 274、SLT DuckDB smoke 156、SLT SQLite superset smoke 45）；
+  具体计数见 `docs/E2E-RECONSTRUCT.md` §3。
+- `tests/e2e_reports.rs` 在测试中强制分类守恒与 `silent_loss==0`。
+- 遗留显式 Unsupported/解析边界列于 `docs/E2E-RECONSTRUCT.md` §5；本阶段
+  只承诺支持子集的可重构与 trivia 保留，不承诺全部 SQL 语义执行或字节原样。
+
+## D-36 SLT(Duck) 同口径纳入
+
+- SLT(Duck) 语料通过 SQLite 方言 lowering/emit 走同一 e2e 门禁；
+  DuckDB 专有语法（PIVOT/QUALIFY/STRUCT/MAP 等）在 SQLite lowering 中显式
+  `Unsupported`，若超出 SQLite parser 则为 parse_error，均不静默丢失。
+- dendro-peg 的 DuckDB/SQLite superset 语法基线独立保持零回归（见其
+  `reports/e2e_slt_duck.json` 与 `docs/SLT-DUCK-E2E.md`）；本仓不依赖
+  dendro-peg 运行期路径，避免把识别器与 IR producer 耦合。

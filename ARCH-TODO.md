@@ -77,3 +77,11 @@
   - 验收：真实引擎长查询被 psql Ctrl-C / JDBC `Statement.cancel()` 中断；
     statement_timeout 到期返回 57014 且引擎提前停下；空闲取消与断开后迟到取消
     的回归测试（wire 侧 `tests/cancel.rs` / `tests/timeout.rs` 已覆盖 wire 层）。
+
+- [x] **SA8 — Phase-1 SQL e2e 可重构门禁与 IR emitter**（2026-12-17）
+  - 统一 IR→SQL 发射（`src/emit_ir.rs`）、PG/MySQL/SLT 源进入 pipeline、同方言
+    Gateway 从 IR 重构并保留 `std.comment`/`mysql.optimizer_hint`；关系算子
+    bridge/passes 迁移完成。
+  - 9 份语料报告 `silent_loss=0`；`tests/e2e_reports.rs` 强制分类守恒；遗留
+    显式 Unsupported/parse 边界见 `docs/E2E-RECONSTRUCT.md` §5。
+  - 与 SA1 的执行/引擎边界、SQ11 的版本矩阵保持独立，不把语法可重构等同于执行语义。

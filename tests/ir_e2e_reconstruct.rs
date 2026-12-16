@@ -156,3 +156,51 @@ fn internal_comments_are_anchored_and_reconstruct_through_ir() {
     assert!(slt_emitted.contains("/* between */"), "{slt_emitted}");
     assert!(slt_emitted.contains("/* pred */"), "{slt_emitted}");
 }
+
+#[test]
+fn mysql_convert_using_and_lexical_variants_reconstruct_from_ir() {
+    let emitted = check_roundtrip(
+        "my",
+        "SELECT CONVERT(a USING utf8mb4) FROM t",
+        Dialect::Mysql,
+        my,
+    );
+    assert!(emitted.contains("CONVERT(a USING utf8mb4)"), "{emitted}");
+
+    // Keywords/whitespace/case normalize to the same IR while identifiers keep
+    // their spelling; reconstruction only needs structural equality.
+    let (upper, _) = my("SELECT a FROM t WHERE id = 1 ORDER BY id LIMIT 2").expect("lower");
+    let (lower, _) = my("select a from t where id=1 order by id limit 2").expect("lower");
+    assert_eq!(without_spans(&upper), without_spans(&lower));
+}
+
+#[test]
+fn nested_block_comments_and_line_comments_reconstruct_with_kind() {
+    let sql = "SELECT /* outer /* inner */ */ a, -- line\n b FROM t";
+    let emitted = check_roundtrip("pg", sql, Dialect::Pg, pg);
+    assert!(emitted.contains("/* outer /* inner */ */"), "{emitted}");
+    assert!(emitted.contains("-- line"), "{emitted}");
+    let (module, _) = pg(sql).expect("lower");
+    let comments: Vec<_> = module
+        .ops
+        .iter()
+        .filter(|op| op.name == "std.comment")
+        .map(|op| op.attrs.get("kind").cloned())
+        .collect();
+    assert_eq!(comments.len(), 2, "expected two structured comments");
+}
+
+#[test]
+fn unsupported_forms_fail_explicitly_with_source_span() {
+    let pg_err = parse_pg_to_ssa("SELECT a FROM t GROUP BY a").unwrap_err();
+    assert!(pg_err.starts_with("unsupported PG SQL"), "{pg_err}");
+    assert!(pg_err.contains(" at "), "error must carry a span: {pg_err}");
+
+    let slt_err = parse_sqlite_to_ssa("CREATE TABLE t(a int)").unwrap_err();
+    assert!(slt_err.starts_with("unsupported SQLite"), "{slt_err}");
+    assert!(slt_err.contains(" at "), "error must carry a span: {slt_err}");
+
+    let my_err = parse_my_to_ssa("DELETE FROM t").unwrap_err();
+    assert!(my_err.starts_with("unsupported MySQL SQL"), "{my_err}");
+    assert!(my_err.contains(" at "), "error must carry a span: {my_err}");
+}

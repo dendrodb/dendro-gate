@@ -1,6 +1,7 @@
 {
   "corpus": "../dendro-peg/tests/duckdb_feature_smoke.txt",
   "dialect": "sqlite",
+  "emitted": 11,
   "explicit_unsupported": 49,
   "parse_error": 96,
   "samples": [],

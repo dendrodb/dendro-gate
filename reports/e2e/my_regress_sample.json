@@ -1,6 +1,7 @@
 {
   "corpus": "../dendro-parse/tests/corpus/my_regress_sample.json",
   "dialect": "mysql",
+  "emitted": 327,
   "explicit_unsupported": 4193,
   "parse_error": 37,
   "samples": [],
