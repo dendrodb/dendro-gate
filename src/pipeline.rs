@@ -69,11 +69,23 @@ pub fn prepare_with_meta(
             })
         }
         Mode::Gateway { target } => {
-            // 操作单位是 **IR**：同方言也先 lower 到 SSA，再从 IR 发射（不做跨方言
-            // legalize，也不施加元数据改写——保持“还原”语义）。跨方言才用 meta 改写。
+            // 操作单位是 **IR**：同方言直接由新 IR→SQL 发射器重建（保留
+            // std.comment/trivia 与方言节点，不做 legalize/元数据改写）；跨方言走
+            // capability/legalize/emit 路径。
             let same_dialect = target_dialect(&target) == source_name(source);
-            let lower_meta = if same_dialect { None } else { meta };
-            let (module, root) = lower(sql, source, lower_meta)?;
+            if same_dialect {
+                let (module, root) = lower(sql, source, None)?;
+                let emitted = crate::emit_ir::emit_ir_sql(&module, root, source)
+                    .map_err(|msg| SqlError::new("0A000", msg))?;
+                return Ok(Prepared {
+                    module: Some(module),
+                    root: Some(root),
+                    sql: Some(emitted),
+                    report: None,
+                    direct: true,
+                });
+            }
+            let (module, root) = lower(sql, source, meta)?;
             let out = emit_target_sql(&module, root, &target, policy).map_err(|e| {
                 SqlError::new("0A000", format!("cannot emit for target `{target}`: {e}"))
             })?;
@@ -82,7 +94,7 @@ pub fn prepare_with_meta(
                 root: Some(root),
                 sql: Some(out.sql),
                 report: Some(out.report),
-                direct: same_dialect,
+                direct: false,
             })
         }
     }
@@ -118,11 +130,9 @@ fn lower(
             None => dendro_parse::lowering::sqlite::parse_sqlite_to_ssa(sql)
                 .map_err(|msg| SqlError::new("0A000", msg)),
         },
-        SqlDialect::Pg => Err(SqlError::not_supported(
-            "PG lowering pending (dendro-parse P1); use sqlite source for now",
-        )),
-        SqlDialect::MySql => Err(SqlError::not_supported(
-            "MySQL lowering pending (dendro-parse P2); use sqlite source for now",
-        )),
+        SqlDialect::Pg => dendro_parse::lowering::pg::parse_pg_to_ssa(sql)
+            .map_err(|msg| SqlError::new("0A000", msg)),
+        SqlDialect::MySql => dendro_parse::lowering::my::parse_my_to_ssa(sql)
+            .map_err(|msg| SqlError::new("0A000", msg)),
     }
 }

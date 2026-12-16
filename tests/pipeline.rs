@@ -82,9 +82,22 @@ fn gateway_mode_emits_target_sql() {
 #[test]
 fn unsupported_source_and_dml_are_explicit() {
     let cat = catalog();
+    // PG / MySQL standard SELECT now enter the unified pipeline.
+    for dialect in [SqlDialect::Pg, SqlDialect::MySql] {
+        let p = prepare_with_meta(
+            "SELECT 1",
+            dialect,
+            Some(&cat),
+            Mode::Frontend,
+            MigrationPolicy::default(),
+        )
+        .unwrap_or_else(|e| panic!("{dialect:?} frontend should lower: {e}"));
+        assert!(p.module.is_some());
+    }
+    // Unsupported shapes and DML remain explicit 0A000 errors.
     assert_eq!(
         prepare_with_meta(
-            "SELECT 1",
+            "SELECT a FROM t GROUP BY a",
             SqlDialect::Pg,
             Some(&cat),
             Mode::Frontend,

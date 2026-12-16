@@ -15,6 +15,7 @@ pub mod agg;
 pub mod catalog;
 pub mod dialect;
 pub mod emit;
+pub mod emit_ir;
 pub mod error;
 pub mod host;
 pub mod optimize;
@@ -53,6 +54,7 @@ pub use catalog::{
 pub use dendro_ir::{compatible, Compatibility};
 pub use dialect::{DialectProfile, SqlDialect};
 pub use emit::{emit_target_sql, render_migration_report, EmitError, EmitOutput};
+pub use emit_ir::emit_ir_sql;
 pub use error::{Result, SqlError};
 pub use parse::{parse_batch, parse_only, split_statements};
 pub use pipeline::{prepare, prepare_with_meta, Mode, Prepared};
