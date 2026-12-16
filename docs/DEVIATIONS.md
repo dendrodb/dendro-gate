@@ -182,3 +182,26 @@
 - dendro-peg 的 DuckDB/SQLite superset 语法基线独立保持零回归（见其
   `reports/e2e_slt_duck.json` 与 `docs/SLT-DUCK-E2E.md`）；本仓不依赖
   dendro-peg 运行期路径，避免把识别器与 IR producer 耦合。
+
+## D-37 SLT(Duck) parse-tree bridge / DuckDB dialect ops（2026-12-17）
+
+- dendro-ir `@684b653`：`ops/duckdb.td` 14 个 `duckdb.*` op；`Dialect::Duckdb`
+  通道；verifier 校验 tree/trivia/option 属性与 option 类型保持；
+  `capabilities/duckdb-2.0.1.toml` 全 native；`regen-ops` 增加方言属性生成。
+- dendro-peg `@27dbd1b`：runtime/generated parser 暴露 `parse_sql_tree(_sqlite)`
+  与 `ParseTree { normalized_sql, tokens, nodes, root }`；既有 accept/reject
+  行为与生成器字节门禁不变。
+- dendro-parse `@e3d9463`：`dialect::duckdb`（profile parse + trivia 扫描 +
+  keyword helper）与 `lowering::duckdb`（SQLite 语义优先，DuckDB parse tree →
+  `duckdb.rule/token/option` IR，注释 → `duckdb.trivia` anchored before_token）。
+- dendro-gate：pin 同步；`SqlDialect::DuckDb` + pipeline；`emit_ir.rs` 新增
+  duckdb tree walker（token 序 + trivia anchor，注释/换行正确）；修复 setop
+  operand 重复 emit WITH 的既有 emitter 缺陷；`scripts/e2e_corpora.sh` 的
+  SLT(Duck) 三条报告改用 duckdb 方言。
+- 结果：`slt_duck_duckdb_smoke` 156/156、`slt_duck_sqlite_superset_smoke`
+  45/45、`slt_oracle` 227/274（47 parse_error：截断快照/非 vendor 语法）；
+  9 份 e2e 报告 silent_loss=0。
+- 目标 oracle：`scripts/oracle_semantics.py` + `tests/oracle/*.json` 在真实
+  目标 CLI 对比原 SQL 与 emitted SQL：DuckDB v2.0.1 **16/16**、SQLite 3.50.4
+  **5/5**，报告 `reports/oracle/*_semantics.json`；`tests/oracle_reports.rs`
+  锁零失败。

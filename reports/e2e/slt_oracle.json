@@ -1,11 +1,11 @@
 {
   "corpus": "../dendro-parse/tests/corpus/slt_oracle.json",
-  "dialect": "sqlite",
-  "emitted": 5,
-  "explicit_unsupported": 216,
-  "parse_error": 53,
+  "dialect": "duckdb",
+  "emitted": 227,
+  "explicit_unsupported": 0,
+  "parse_error": 47,
   "samples": [],
   "silent_loss": 0,
-  "supported": 5,
+  "supported": 227,
   "total": 274
 }

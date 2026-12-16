@@ -67,6 +67,7 @@ fn is_keyword_word(name: &str, dialect: Dialect) -> bool {
             .iter()
             .any(|(word, _)| *word == lower),
         Dialect::Mysql => dendro_parse::dialect::my::lexer::is_keyword_word(&lower),
+        Dialect::Duckdb => dendro_parse::duckdb_dialect::is_keyword_word(&lower),
     }
 }
 
@@ -368,9 +369,18 @@ impl Parts {
 }
 
 fn render_query(module: &Module, root: ValueId, dialect: Dialect) -> Result<String, String> {
+    render_query_impl(module, root, dialect, true)
+}
+
+fn render_query_impl(
+    module: &Module,
+    root: ValueId,
+    dialect: Dialect,
+    apply_ctes: bool,
+) -> Result<String, String> {
     let op = op_of(module, root)?;
     if is_comment_op(&op.name) {
-        let inner = render_query(module, op.operands[0], dialect)?;
+        let inner = render_query_impl(module, op.operands[0], dialect, apply_ctes)?;
         return apply_comment(&inner, op);
     }
     let mut parts = Parts::new();
@@ -378,6 +388,18 @@ fn render_query(module: &Module, root: ValueId, dialect: Dialect) -> Result<Stri
     loop {
         let op = op_of(module, current)?;
         if is_comment_op(&op.name) {
+            let inner = op.operands.first().copied().ok_or_else(|| {
+                "emit: comment wrapper in relation chain has no input".to_string()
+            })?;
+            let inner_op = op_of(module, inner)?;
+            if matches!(
+                inner_op.name.as_str(),
+                "std.scan" | "std.join" | "std.values" | "std.cte"
+            ) || is_comment_op(&inner_op.name)
+            {
+                parts.from = render_from(module, current, dialect)?;
+                break;
+            }
             return Err("emit: comment wrapper in relation-chain middle not supported".to_string());
         }
         match op.name.as_str() {
@@ -454,8 +476,8 @@ fn render_query(module: &Module, root: ValueId, dialect: Dialect) -> Result<Stri
                 current = op.operands[0];
             }
             "std.setop" => {
-                let left = render_query(module, op.operands[0], dialect)?;
-                let right = render_query(module, op.operands[1], dialect)?;
+                let left = render_query_impl(module, op.operands[0], dialect, false)?;
+                let right = render_query_impl(module, op.operands[1], dialect, false)?;
                 let kind = attr_str(op, "kind").unwrap_or("union").to_string();
                 let all = attr_bool(op, "all").unwrap_or(false);
                 parts.setop = Some((left, right, kind, all));
@@ -476,8 +498,13 @@ fn render_query(module: &Module, root: ValueId, dialect: Dialect) -> Result<Stri
         }
     }
     let sql_body = render_parts(module, &parts, dialect)?;
+    if !apply_ctes {
+        return Ok(sql_body);
+    }
     // Prefix CTE definitions from the enclosing block (with CTEs are emitted as
-    // region-bearing std.cte ops before the outer query).
+    // region-bearing std.cte ops before the outer query).  Set-operation
+    // operands are rendered with apply_ctes=false so a top-level WITH is
+    // emitted exactly once.
     let ctes = collect_ctes(module, root, dialect)?;
     if ctes.is_empty() {
         Ok(sql_body)
@@ -729,9 +756,179 @@ fn render_mysql_upsert(
 
 /// Emit canonical SQL for a lowered IR module in `dialect`.
 pub fn emit_sql(module: &Module, root: ValueId, dialect: Dialect) -> Result<String, String> {
+    // DuckDB syntax-tree IR uses dialect nodes (`duckdb.rule`/`duckdb.token`/
+    // `duckdb.option`/`duckdb.trivia`) and is rendered by a dedicated tree
+    // walker that preserves token order and trivia anchors.
+    if let Ok(op) = op_of(module, root) {
+        if op.name.starts_with("duckdb.") {
+            return render_duckdb_tree(module, root, dialect);
+        }
+    }
     // Whole-module verify is the caller's contract; still reject unknown values
     // eagerly via the render walk.
     render_value(module, root, dialect)
+}
+
+fn render_duckdb_tree(module: &Module, root: ValueId, dialect: Dialect) -> Result<String, String> {
+    use std::collections::BTreeMap;
+    let mut trivia: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
+    for op in &module.ops {
+        if op.name != "duckdb.trivia" {
+            continue;
+        }
+        let before = attr_int(op, "before_token")
+            .ok_or_else(|| "duckdb.trivia missing before_token".to_string())?;
+        let kind = attr_str(op, "kind").unwrap_or("block").to_string();
+        let text = attr_str(op, "text")
+            .ok_or_else(|| "duckdb.trivia missing text".to_string())?
+            .to_string();
+        trivia.entry(before).or_default().push((kind, text));
+    }
+    let mut out = String::new();
+    let mut token_index = 0i64;
+    render_duckdb_node(
+        module,
+        root,
+        dialect,
+        &trivia,
+        &mut token_index,
+        &mut out,
+    )?;
+    emit_duckdb_trivia(&trivia, token_index, &mut out);
+    let max_anchor = trivia.keys().next_back().copied().unwrap_or(0);
+    for anchor in token_index + 1..=max_anchor {
+        emit_duckdb_trivia(&trivia, anchor, &mut out);
+    }
+    Ok(out.trim().to_string())
+}
+
+fn emit_duckdb_trivia(
+    trivia: &std::collections::BTreeMap<i64, Vec<(String, String)>>,
+    anchor: i64,
+    out: &mut String,
+) {
+    if let Some(entries) = trivia.get(&anchor) {
+        for (kind, text) in entries {
+            if !out.is_empty() && !out.ends_with(|c: char| c.is_whitespace()) {
+                out.push(' ');
+            }
+            out.push_str(text);
+            if matches!(kind.as_str(), "line_dash" | "line_hash") {
+                out.push('\n');
+            } else {
+                out.push(' ');
+            }
+        }
+    }
+}
+
+fn push_duckdb_token(out: &mut String, token: &str) {
+    if !out.is_empty() && !out.ends_with(|c: char| c.is_whitespace()) {
+        out.push(' ');
+    }
+    out.push_str(token);
+}
+
+fn render_duckdb_node(
+    module: &Module,
+    value: ValueId,
+    dialect: Dialect,
+    trivia: &std::collections::BTreeMap<i64, Vec<(String, String)>>,
+    token_index: &mut i64,
+    out: &mut String,
+) -> Result<(), String> {
+    let op = op_of(module, value)?;
+    match op.name.as_str() {
+        "duckdb.option" => {
+            let input = *op
+                .operands
+                .first()
+                .ok_or_else(|| "duckdb.option missing input".to_string())?;
+            render_duckdb_node(module, input, dialect, trivia, token_index, out)
+        }
+        "duckdb.rule" => {
+            for child in &op.operands {
+                render_duckdb_node(module, *child, dialect, trivia, token_index, out)?;
+            }
+            Ok(())
+        }
+        "duckdb.token" => {
+            let text = attr_str(op, "text")
+                .ok_or_else(|| "duckdb.token missing text".to_string())?;
+            emit_duckdb_trivia(trivia, *token_index, out);
+            push_duckdb_token(out, text);
+            *token_index += 1;
+            Ok(())
+        }
+        "duckdb.qualify" => {
+            render_duckdb_node(module, op.operands[0], dialect, trivia, token_index, out)?;
+            push_duckdb_token(out, "QUALIFY");
+            push_duckdb_token(out, &render_expr(module, op.operands[1], dialect)?);
+            Ok(())
+        }
+        "duckdb.try_cast" => {
+            let input = render_expr(module, op.operands[0], dialect)?;
+            let target = attr_str(op, "target_type")
+                .ok_or_else(|| "duckdb.try_cast missing target_type".to_string())?;
+            push_duckdb_token(out, &format!("TRY_CAST({input} AS {target})"));
+            Ok(())
+        }
+        "duckdb.interval" => {
+            let value = attr_str(op, "value").unwrap_or("");
+            let unit = attr_str(op, "unit").unwrap_or("");
+            push_duckdb_token(out, &format!("INTERVAL {value} {unit}").trim_end());
+            Ok(())
+        }
+        "duckdb.list_literal" => {
+            let items: Result<Vec<_>, String> = op
+                .operands
+                .iter()
+                .map(|value| render_expr(module, *value, dialect))
+                .collect();
+            push_duckdb_token(out, &format!("[{}]", items?.join(", ")));
+            Ok(())
+        }
+        "duckdb.struct_literal" => {
+            let fields = attr_str(op, "fields").unwrap_or("");
+            let names: Vec<&str> = fields.split(',').filter(|s| !s.is_empty()).collect();
+            let values: Result<Vec<_>, String> = op
+                .operands
+                .iter()
+                .map(|value| render_expr(module, *value, dialect))
+                .collect();
+            let values = values?;
+            let parts: Vec<String> = names
+                .iter()
+                .zip(values.iter())
+                .map(|(name, value)| format!("'{}': {value}", name.replace('\'', "''")))
+                .collect();
+            push_duckdb_token(out, &format!("{{{}}}", parts.join(", ")));
+            Ok(())
+        }
+        "duckdb.map_literal" => {
+            let values: Result<Vec<_>, String> = op
+                .operands
+                .iter()
+                .map(|value| render_expr(module, *value, dialect))
+                .collect();
+            let values = values?;
+            let mut pairs = Vec::new();
+            for pair in values.chunks(2) {
+                if pair.len() == 2 {
+                    pairs.push(format!("{}: {}", pair[0], pair[1]));
+                }
+            }
+            push_duckdb_token(out, &format!("MAP {{{}}}", pairs.join(", ")));
+            Ok(())
+        }
+        "duckdb.lambda" => {
+            let params = attr_str(op, "params").unwrap_or("");
+            let body = render_expr(module, op.operands[0], dialect)?;
+            push_duckdb_token(out, &format!("({params}) -> {body}"));
+            Ok(())
+        }
+        other => Err(format!("emit: unsupported duckdb tree op `{other}`")),
+    }
 }
 
 
@@ -745,6 +942,7 @@ pub fn emit_ir_sql(
         crate::SqlDialect::Pg => Dialect::Pg,
         crate::SqlDialect::MySql => Dialect::Mysql,
         crate::SqlDialect::Sqlite => Dialect::Sqlite,
+        crate::SqlDialect::DuckDb => Dialect::Duckdb,
     };
     emit_sql(module, root, dialect)
 }

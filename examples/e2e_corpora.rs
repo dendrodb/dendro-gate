@@ -57,6 +57,7 @@ fn is_parse_error(message: &str) -> bool {
     message.starts_with("PG parse error")
         || message.starts_with("MySQL parse error")
         || message.starts_with("SQLite parse error")
+        || message.starts_with("DuckDB parse error")
 }
 
 fn run_row(dialect: SqlDialect, target: &str, sql: &str, counts: &mut Counts) {
@@ -124,6 +125,7 @@ fn main() {
         "pg" => (SqlDialect::Pg, "pg-16"),
         "mysql" => (SqlDialect::MySql, "mysql-8.0"),
         "sqlite" => (SqlDialect::Sqlite, "sqlite-3.50"),
+        "duckdb" => (SqlDialect::DuckDb, "duckdb-2.0.1"),
         other => {
             eprintln!("unknown dialect `{other}`");
             std::process::exit(2);

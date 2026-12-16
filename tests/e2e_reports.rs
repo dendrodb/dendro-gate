@@ -1,6 +1,6 @@
 //! Committed corpus-gate reports must stay fail-closed: every row classified,
-//! zero silent loss, and all three active dialects (plus SLT(Duck) fixtures)
-//! present. Regenerate with `scripts/e2e_corpora.sh`.
+//! zero silent loss, and all active dialects (plus SLT(Duck) fixtures) present.
+//! Regenerate with `scripts/e2e_corpora.sh`.
 
 use std::fs;
 use std::path::Path;
@@ -34,6 +34,14 @@ fn e2e_corpus_reports_are_complete_and_silent_loss_free() {
         );
         assert!(emitted >= supported, "{name}: supported rows emit SQL");
         assert!(emitted <= total, "{name}: emitted cannot exceed total");
+        let dialect = report
+            .get("dialect")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if name.starts_with("slt_duck_") || name == "slt_oracle" {
+            assert_eq!(dialect, "duckdb", "{name}: SLT(Duck) reports use duckdb dialect");
+            assert!(supported > 0, "{name}: expected supported rows");
+        }
         names.push(name);
     }
     for required in [

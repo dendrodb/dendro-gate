@@ -17,8 +17,9 @@ run mysql ../dendro-parse/tests/corpus/my_oracle.json my_oracle
 run mysql ../dendro-parse/tests/corpus/my_regress_sample.json my_regress_sample
 run sqlite ../dendro-parse/tests/corpus/sqlite_oracle.json sqlite_oracle
 run sqlite ../dendro-parse/tests/corpus/sqlite_regress_sample.json sqlite_regress_sample
-run sqlite ../dendro-parse/tests/corpus/slt_oracle.json slt_oracle
-# SLT(Duck): SQLite-compatible syntax runs through the same e2e gate; DuckDB
-# smoke/superset inputs are classified explicitly (unsupported/parse boundary).
-run sqlite ../dendro-peg/tests/duckdb_feature_smoke.txt slt_duck_duckdb_smoke
-run sqlite ../dendro-peg/tests/sqlite_superset_smoke.txt slt_duck_sqlite_superset_smoke
+# SLT(Duck): DuckDB profile bridge (SQLite-compatible SQL uses semantic
+# lowering/std.*; DuckDB syntax goes through the generated PEG parse tree ->
+# duckdb.* dialect IR; SQLite-specific lines fall back to sqlite profile tree).
+run duckdb ../dendro-parse/tests/corpus/slt_oracle.json slt_oracle
+run duckdb ../dendro-peg/tests/duckdb_feature_smoke.txt slt_duck_duckdb_smoke
+run duckdb ../dendro-peg/tests/sqlite_superset_smoke.txt slt_duck_sqlite_superset_smoke

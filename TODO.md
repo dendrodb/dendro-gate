@@ -68,12 +68,19 @@
 ## P1 — 前端与协议完整性
 
 - [x] **SQ7 WS1：dendro-parse AST → Plan IR lowering**（2026-12-17 收口）
-  - 完成：pin 已对齐 dendro-ir `e4bd121` / dendro-parse `e6047eb`；关系算子
+  - 完成：pin 已对齐 dendro-ir `684b653` / dendro-parse `e3d9463`（含传递依赖
+    dendro-peg `27dbd1b` parse-tree API）；关系算子
     IR 桥（`ssa_bridge`/`ssa_passes`）与三方 lowering 打通；同方言 Gateway
     改为从 IR 经 `emit_ir.rs` 重构 SQL（保留注释/MySQL hint）；PG/MySQL/SLT
     源进入统一 pipeline；G0/golden/奇偶基线与全量测试零回归。
-  - 遗留边界：仅已登记核心子集可重构，其余显式 `Unsupported`/0A000，见
-    `docs/E2E-RECONSTRUCT.md` §5 与 `reports/e2e/*.json`。
+  - 2026-12-17 DuckDB/SLT(Duck) 补齐：DuckDB profile 源进入 pipeline，DuckDB
+    parse-tree bridge 降到 `duckdb.*` 方言 IR，`emit_ir.rs` 结构化还原 SQL；
+    `slt_duck_duckdb_smoke` 156/156、`slt_duck_sqlite_superset_smoke` 45/45、
+    `slt_oracle` 227/274 supported（47 parse_error 为截断快照/非 vendor 语法）；
+    oracle 语义验证 DuckDB 16/16 + SQLite 5/5。
+  - 遗留边界：PG/MySQL 仅核心子集可重构，其余显式 `Unsupported`/0A000；
+    SLT(Duck) 残余 47 parse_error 归类见 `docs/E2E-RECONSTRUCT.md` §6 与
+    `reports/e2e/*.json`。
   - 验收：SQLite/PG/MySQL/SLT 端到端语料报告 `silent_loss=0`；既有门禁零漂移。
 
 - [ ] **SQ8 WS4–WS8：validate enforce、PG/MySQL/SQLite 发射、统计进优化器**
@@ -91,10 +98,11 @@
 
 - [ ] **SQ11 版本与 conformance**
   - 现状：dendro-ir/dendro-parse 均以 git rev 钉住；无 AST/IR/wire 版本矩阵。
-  - [x] 2026-12-17 pin/迁移对齐：dendro-ir `e4bd121`（含 `std.comment`/
-    `std.neg`/`std.pos` + 关系算子模型）、dendro-parse `e6047eb`；gate
+  - [x] 2026-12-17 pin/迁移对齐：dendro-ir `684b653`（含 `std.comment`/
+    `std.neg`/`std.pos` + `duckdb.*` 方言 op/能力表）、dendro-parse `e3d9463`
+    （含 DuckDB parse-tree bridge，传递 dendro-peg `27dbd1b`）；gate
     bridge/passes/emitter/pipeline 全部迁移，关系算子迁移对拍与 9 份语料
-    e2e 报告通过（`silent_loss=0`）。
+    e2e 报告通过（`silent_loss=0`），DuckDB/SQLite oracle 语义报告全通过。
   - [ ] 剩余：AST/IR/wire 显式版本字段、升级 SOP、三方 conformance CI 矩阵。
   - 验收：升级 SOP + 三方 conformance CI + 关系算子迁移对拍（迁移对拍已
     达成，CI/版本字段待补）。
@@ -108,8 +116,12 @@
   - 完成：`std.comment`/`mysql.optimizer_hint` + `emit_ir.rs`；PG/MySQL/
     SQLite/SLT(Duck smoke) 9 份语料报告 `silent_loss=0`；根/内部注释与
     hint 保留测试；`docs/E2E-RECONSTRUCT.md`。
-  - 残留显式边界：支持子集外构造返回 `Unsupported`/parse_error（报告已分类）；
-    不承诺字节级原样。
+  - 2026-12-17 DuckDB 扩展：`duckdb.rule`/`token`/`trivia`/`option` 等 14 个
+    方言 op 承接 parse-tree 结构化 IR；DuckDB 156 smoke/45 superset smoke 全
+    支持；oracle 语义对比报告 `reports/oracle/*.json`（DuckDB 16/16、SQLite
+    5/5）。
+  - 残留显式边界：PG/MySQL 支持子集外返回 `Unsupported`/parse_error；SLT(Duck)
+    47 条 parse_error 为截断快照或非 vendor 语法；不承诺字节级原样。
   - 验收：canonical roundtrip 测试 + 改写结构等价（IR 忽略 span 相等）满足。
 
 - [x] **SQ15 Phase-1 SQL e2e 语料门禁**
@@ -117,7 +129,18 @@
     `total/supported/emitted/explicit_unsupported/parse_error/silent_loss`；
     `tests/e2e_reports.rs` 校验分类守恒与失败关闭；SLT(Duck) smoke 纳入同口径
     （DuckDB 专有语法显式分类，0 silent loss）。
-  - 结果：9 份报告全 `silent_loss=0`，详见 `docs/E2E-RECONSTRUCT.md` §3。
+  - 结果：9 份报告全 `silent_loss=0`；SLT(Duck) 报告改为 `duckdb` 方言并达到
+    156/156、45/45、227/274 supported；详见 `docs/E2E-RECONSTRUCT.md` §3。
+
+- [x] **SQ16 SLT(Duck) parse-tree bridge、duckdb 方言 IR 与目标 oracle**
+  - 交付：dendro-ir `ops/duckdb.td` + `Dialect::Duckdb` + `capabilities/
+    duckdb-2.0.1.toml`（regen --check 字节一致）；dendro-peg `parse_sql_tree`/
+    `parse_sql_tree_sqlite` API（不改 vendor grammar）；dendro-parse
+    `dialect::duckdb` trivia 扫描 + `lowering::duckdb` parse-tree→IR；
+    gate `emit_ir.rs` tree walker + `SqlDialect::DuckDb` pipeline。
+  - 验证：`tests/duckdb_lowering.rs`、`tests/duckdb_e2e.rs`（正例/注释 hint/
+    std.* 兼容/负例/跨方言拒绝）、`scripts/oracle_semantics.py`（DuckDB
+    16/16 + SQLite 5/5）、reports/e2e 全 silent_loss=0。
 
 - [ ] **SQ13 wire 参考实现对齐**
   - 参考：`~/src.db/materialize/src/pgwire`、`~/src.db/readonly.refer/postgresql`、

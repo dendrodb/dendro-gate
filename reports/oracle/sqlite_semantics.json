@@ -1,0 +1,71 @@
+{
+  "generated_by": "scripts/oracle_semantics.py",
+  "dialect": "sqlite",
+  "oracle_binary": "/home/nzinfo/.cache/sqlite-tools-3500400/sqlite3",
+  "corpus": "tests/oracle/sqlite_semantics.json",
+  "total": 5,
+  "passed": 5,
+  "failed": 0,
+  "cases": [
+    {
+      "name": "select_filter_order",
+      "ok": true,
+      "sql": "SELECT a, b FROM t WHERE a > 1 ORDER BY b DESC LIMIT 2",
+      "emitted": "SELECT a, b FROM t WHERE (a > 1) ORDER BY b DESC LIMIT 2",
+      "original_rc": 0,
+      "emitted_rc": 0,
+      "original_stdout": "3,20\n2,5\n",
+      "emitted_stdout": "3,20\n2,5\n",
+      "original_stderr": "",
+      "emitted_stderr": ""
+    },
+    {
+      "name": "aggregate_group_having",
+      "ok": true,
+      "sql": "SELECT a, sum(b) AS s FROM t GROUP BY a HAVING sum(b) > 10 ORDER BY a",
+      "emitted": "SELECT a, sum(b) AS s FROM t GROUP BY a HAVING (sum(b) > 10) ORDER BY a",
+      "original_rc": 0,
+      "emitted_rc": 0,
+      "original_stdout": "1,30\n",
+      "emitted_stdout": "1,30\n",
+      "original_stderr": "",
+      "emitted_stderr": ""
+    },
+    {
+      "name": "cte_union_cte",
+      "ok": true,
+      "sql": "WITH w AS (SELECT a FROM t) SELECT a FROM w WHERE a = 2 UNION ALL SELECT 9 ORDER BY a",
+      "emitted": "WITH w AS (SELECT a FROM t) SELECT a FROM w WHERE (a = 2) UNION ALL SELECT 9 ORDER BY a",
+      "original_rc": 0,
+      "emitted_rc": 0,
+      "original_stdout": "2\n9\n",
+      "emitted_stdout": "2\n9\n",
+      "original_stderr": "",
+      "emitted_stderr": ""
+    },
+    {
+      "name": "case_cast",
+      "ok": true,
+      "sql": "SELECT CASE WHEN x > 1 THEN 'big' ELSE 'small' END AS c, CAST(x AS TEXT) AS s FROM t ORDER BY x",
+      "emitted": "SELECT CASE WHEN (x > 1) THEN 'big' ELSE 'small' END AS c, CAST(x AS TEXT) AS s FROM t ORDER BY x",
+      "original_rc": 0,
+      "emitted_rc": 0,
+      "original_stdout": "small,0\nbig,5\n",
+      "emitted_stdout": "small,0\nbig,5\n",
+      "original_stderr": "",
+      "emitted_stderr": ""
+    },
+    {
+      "name": "nested_comments",
+      "ok": true,
+      "sql": "-- lead\nSELECT /* mid */ a FROM t WHERE a = 1 /* tail */",
+      "emitted": "-- lead\nSELECT /* mid */ a AS a FROM t WHERE (a = 1) /* tail */",
+      "original_rc": 0,
+      "emitted_rc": 0,
+      "original_stdout": "1\n",
+      "emitted_stdout": "1\n",
+      "original_stderr": "",
+      "emitted_stderr": ""
+    }
+  ]
+}

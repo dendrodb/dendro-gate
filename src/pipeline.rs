@@ -1,8 +1,8 @@
 //! 网关构建块入口（C2=B + C4 + S4）：解析 → 元数据改写 → 中立方言 IR →
 //! （网关模式）目标方言 SQL / （frontend 模式）IR 给 dendro-db-engine。
 //!
-//! 当前源方言支持 **SQLite**（grammar-owned lowering 已就绪）。PG/MySQL 待上游
-//! P1/P2，此处**显式 `Unsupported`**，绝不静默降级到 sqlparser 路径。
+//! 源方言支持 PG / MySQL / SQLite / DuckDB(SLT(Duck))；统一 IR 由
+//! dendro-parse lowering 产生，未支持构造显式 `Unsupported`（0A000）。
 //!
 //! 纪律：`FailClosed`——lowering/legalize/emission 任一不愿表示即返回错误，
 //! 有损由 `MigrationPolicy` 显式决定（默认 `Error`），不静默近似。
@@ -18,7 +18,7 @@ use crate::error::{Result, SqlError};
 /// 输出形态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    /// 模式1 网关：IR → 目标库 SQL（`target` 如 `pg-16` / `mysql-8.0` / `sqlite-3.50`）。
+    /// 模式1 网关：IR → 目标库 SQL（`target` 如 `pg-16` / `mysql-8.0` / `sqlite-3.50` / `duckdb-2.0.1`）。
     Gateway { target: String },
     /// 模式2 内嵌/frontend：直接输出中立方言 IR（给 dendro-db-engine）。
     Frontend,
@@ -105,6 +105,7 @@ fn source_name(source: SqlDialect) -> &'static str {
         SqlDialect::Sqlite => "sqlite",
         SqlDialect::Pg => "pg",
         SqlDialect::MySql => "mysql",
+        SqlDialect::DuckDb => "duckdb",
     }
 }
 
@@ -133,6 +134,8 @@ fn lower(
         SqlDialect::Pg => dendro_parse::lowering::pg::parse_pg_to_ssa(sql)
             .map_err(|msg| SqlError::new("0A000", msg)),
         SqlDialect::MySql => dendro_parse::lowering::my::parse_my_to_ssa(sql)
+            .map_err(|msg| SqlError::new("0A000", msg)),
+        SqlDialect::DuckDb => dendro_parse::lowering::duckdb::parse_duckdb_to_ssa(sql)
             .map_err(|msg| SqlError::new("0A000", msg)),
     }
 }

@@ -1,11 +1,11 @@
 {
   "corpus": "../dendro-peg/tests/sqlite_superset_smoke.txt",
-  "dialect": "sqlite",
-  "emitted": 3,
-  "explicit_unsupported": 42,
+  "dialect": "duckdb",
+  "emitted": 45,
+  "explicit_unsupported": 0,
   "parse_error": 0,
   "samples": [],
   "silent_loss": 0,
-  "supported": 3,
+  "supported": 45,
   "total": 45
 }

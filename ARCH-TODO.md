@@ -85,3 +85,14 @@
   - 9 份语料报告 `silent_loss=0`；`tests/e2e_reports.rs` 强制分类守恒；遗留
     显式 Unsupported/parse 边界见 `docs/E2E-RECONSTRUCT.md` §5。
   - 与 SA1 的执行/引擎边界、SQ11 的版本矩阵保持独立，不把语法可重构等同于执行语义。
+
+- [x] **SA9 — SLT(Duck)/DuckDB parse-tree bridge 与统一 IR/emit**（2026-12-17）
+  - 架构：dendro-peg 暴露 parse-tree（tokens/nodes/root，不改 vendor grammar）
+    → dendro-parse `duckdb.*` lowering（SQLite 兼容走 `std.*` 语义路径，DuckDB
+    扩展走 `duckdb.rule/token/option/trivia` 方言节点）
+    → dendro-gate `emit_ir.rs` 结构遍历 emitter（非原始 SQL 回放）。
+  - 结果：DuckDB smoke 156/156、SQLite-superset smoke 45/45、slt_oracle 227/274
+    supported/47 explicit parse boundary、全语料 silent_loss=0；目标 CLI oracle
+    DuckDB 16/16 + SQLite 5/5；详见 `docs/E2E-RECONSTRUCT.md`。
+  - 遗留：PG/MySQL 实时执行 oracle 不在本阶段；vendored DuckDB 语法之外的
+    新语法保持显式 parse_error。

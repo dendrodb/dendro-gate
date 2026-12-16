@@ -26,7 +26,9 @@
 //! parse/测试）固定 `Pg` 档案——它们不来自传输，无方言选择问题。
 //!
 //! 新增一个方言：新档案结构体（实现本 trait）+ `SqlDialect` 变体 +
-//! `profile()` 一臂——方言的全部行为面收在档案里。新增一个传输：
+//! `profile()` 一臂——方言的全部行为面收在档案里。DuckDB（SLT(Duck)）使用
+//! sqlparser 的 DuckDbDialect 作为语法辅助，主解析/IR 路径走 dendro-parse
+//! 的 SLT/DuckDB parse-tree bridge。新增一个传输：
 //! 选定方言并在其连接入口声明——传输层不含任何方言行为。
 //!
 //! 未来方言行为面挂点（按需）：标识符折叠（PG 小写/SQLite 不敏感）、
@@ -117,6 +119,24 @@ impl DialectProfile for SqliteProfile {
     }
 }
 
+/// DuckDB 档案（SLT(Duck) / DuckDB profile）：语法辅助用 sqlparser
+/// DuckDbDialect；统一 IR/emit 路径由 dendro-parse 的 DuckDB bridge 提供。
+pub struct DuckDbProfile;
+impl DialectProfile for DuckDbProfile {
+    fn name(&self) -> &'static str {
+        "duckdb"
+    }
+    fn parser(&self) -> &'static dyn sqlparser::dialect::Dialect {
+        &sqlparser::dialect::DuckDbDialect {}
+    }
+    fn positional_placeholders(&self) -> bool {
+        true
+    }
+    fn rowid_aliases(&self) -> &'static [&'static str] {
+        &["rowid"]
+    }
+}
+
 /// 访问路径判别（会话携带的紧凑键——Hash/Eq 供缓存键；行为分派
 /// 一律经 [`SqlDialect::profile`]，不得 match 此枚举）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,6 +145,8 @@ pub enum SqlDialect {
     MySql,
     /// dendro-sqlite（C ABI）线
     Sqlite,
+    /// DuckDB / SLT(Duck)（SQLite + DuckDB superset）
+    DuckDb,
 }
 
 impl SqlDialect {
@@ -135,6 +157,7 @@ impl SqlDialect {
             SqlDialect::Pg => &PgProfile,
             SqlDialect::MySql => &MySqlProfile,
             SqlDialect::Sqlite => &SqliteProfile,
+            SqlDialect::DuckDb => &DuckDbProfile,
         }
     }
 }
