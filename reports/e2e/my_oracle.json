@@ -1,0 +1,10 @@
+{
+  "corpus": "../dendro-parse/tests/corpus/my_oracle.json",
+  "dialect": "mysql",
+  "explicit_unsupported": 471,
+  "parse_error": 35,
+  "samples": [],
+  "silent_loss": 0,
+  "supported": 161,
+  "total": 667
+}

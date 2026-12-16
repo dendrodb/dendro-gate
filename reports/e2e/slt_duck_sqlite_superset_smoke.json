@@ -1,0 +1,10 @@
+{
+  "corpus": "../dendro-peg/tests/sqlite_superset_smoke.txt",
+  "dialect": "sqlite",
+  "explicit_unsupported": 42,
+  "parse_error": 0,
+  "samples": [],
+  "silent_loss": 0,
+  "supported": 3,
+  "total": 45
+}

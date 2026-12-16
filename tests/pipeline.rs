@@ -167,3 +167,64 @@ fn same_dialect_gateway_restores_directly_and_keeps_dialect_features() {
     // 同方言不施加元数据改写：DISTINCT 原样保留（经 IR 发射）。
     assert!(sql.to_ascii_uppercase().contains("DISTINCT"), "{sql}");
 }
+
+#[test]
+fn same_dialect_gateway_preserves_comments_and_hints_from_ir() {
+    use dendro_ir::{verify, Module};
+    use dendro_sql::prepare;
+    let cases = [
+        (
+            SqlDialect::Pg,
+            "pg-16",
+            "/* lead */ SELECT a FROM t -- tail\n",
+            &["/* lead */", "-- tail"][..],
+        ),
+        (
+            SqlDialect::MySql,
+            "mysql-8.0",
+            "# lead\nSELECT /*+ USE_INDEX(t) */ a FROM t",
+            &["# lead", "/*+ USE_INDEX(t) */"][..],
+        ),
+        (
+            SqlDialect::Sqlite,
+            "sqlite-3.50",
+            "/* lead */ SELECT a FROM t -- tail\n",
+            &["/* lead */", "-- tail"][..],
+        ),
+    ];
+    let without_spans = |module: &Module| {
+        let mut copy = module.clone();
+        for op in &mut copy.ops {
+            op.span = None;
+        }
+        copy
+    };
+    for (dialect, target, sql, needles) in cases {
+        let p1 = prepare(
+            sql,
+            dialect,
+            Mode::Gateway { target: target.into() },
+            MigrationPolicy::default(),
+        )
+        .unwrap_or_else(|e| panic!("{dialect:?} gateway: {e}"));
+        let emitted = p1.sql.expect("emitted sql");
+        for needle in needles {
+            assert!(emitted.contains(needle), "{dialect:?} emitted without {needle:?}: {emitted}");
+        }
+        let module1 = p1.module.expect("module");
+        verify(&module1).expect("gateway module verifies");
+        let p2 = prepare(
+            &emitted,
+            dialect,
+            Mode::Frontend,
+            MigrationPolicy::default(),
+        )
+        .unwrap_or_else(|e| panic!("{dialect:?} re-lower: {e}\n{emitted}"));
+        let module2 = p2.module.expect("re-lowered module");
+        assert_eq!(
+            without_spans(&module1),
+            without_spans(&module2),
+            "{dialect:?} comment/hint IR drift for {sql:?} -> {emitted:?}"
+        );
+    }
+}

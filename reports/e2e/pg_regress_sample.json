@@ -1,0 +1,10 @@
+{
+  "corpus": "../dendro-parse/tests/corpus/pg_regress_sample.json",
+  "dialect": "pg",
+  "explicit_unsupported": 2101,
+  "parse_error": 55,
+  "samples": [],
+  "silent_loss": 0,
+  "supported": 360,
+  "total": 2516
+}

@@ -57,8 +57,22 @@ fn is_simple_ident(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+fn is_keyword_word(name: &str, dialect: Dialect) -> bool {
+    let lower = name.to_ascii_lowercase();
+    match dialect {
+        Dialect::Pg => dendro_parse::dialect::pg::keywords_gen::KEYWORDS
+            .iter()
+            .any(|(word, _, _, _)| *word == lower),
+        Dialect::Sqlite => dendro_parse::dialect::slt::keywords_gen::KEYWORDS
+            .iter()
+            .any(|(word, _)| *word == lower),
+        Dialect::Mysql => dendro_parse::dialect::my::lexer::is_keyword_word(&lower),
+    }
+}
+
 fn ident(name: &str, dialect: Dialect) -> String {
     let needs_quote = !is_simple_ident(name)
+        || is_keyword_word(name, dialect)
         || (matches!(dialect, Dialect::Pg | Dialect::Mysql) && name.chars().any(|c| c.is_ascii_uppercase()));
     if !needs_quote {
         return name.to_string();
@@ -245,12 +259,40 @@ fn render_expr(module: &Module, value: ValueId, dialect: Dialect) -> Result<Stri
             if wildcard {
                 return Ok(format!("{name}(*)"));
             }
+            let distinct = if attr_str(op, "duplicate_treatment") == Some("distinct") {
+                "DISTINCT "
+            } else {
+                ""
+            };
             let args: Result<Vec<_>, String> = op
                 .operands
                 .iter()
                 .map(|value| render_expr(module, *value, dialect))
                 .collect();
-            Ok(format!("{name}({})", args?.join(", ")))
+            let args = args?;
+            if dialect == Dialect::Mysql
+                && name.eq_ignore_ascii_case("CONVERT")
+                && args.len() == 2
+                && op
+                    .operands
+                    .get(1)
+                    .and_then(|value| op_of(module, *value).ok())
+                    .is_some_and(|second| {
+                        second.name == "std.literal"
+                            && attr_str(second, "kind").is_some_and(|k| k == "text" || k == "string")
+                    })
+            {
+                // `CONVERT(expr USING charset)` parses as a two-argument
+                // function whose second argument is the charset text.
+                let charset = op
+                    .operands
+                    .get(1)
+                    .and_then(|value| op_of(module, *value).ok())
+                    .and_then(|second| attr_str(second, "value"))
+                    .unwrap_or_default();
+                return Ok(format!("CONVERT({} USING {})", args[0], ident(charset, dialect)));
+            }
+            Ok(format!("{name}({distinct}{})", args.join(", ")))
         }
         "std.case" => {
             let has_operand = attr_bool(op, "operand").unwrap_or(false);
@@ -366,7 +408,25 @@ fn render_query(module: &Module, root: ValueId, dialect: Dialect) -> Result<Stri
                 for (index, expr) in op.operands.iter().skip(1).enumerate() {
                     let rendered = render_expr(module, *expr, dialect)?;
                     if let Some(name) = attr_str(op, &format!("names.{index}")) {
-                        items.push(format!("{rendered} AS {}", ident(name, dialect)));
+                        // Expression-derived names (e.g. `a AND b`) are computed
+                        // by the lowering from the re-parsed AST; adding an
+                        // explicit alias would change their case/spelling.
+                        let norm = |text: &str| -> String {
+                            text.chars()
+                                .filter(|c| !c.is_whitespace() && *c != '(' && *c != ')')
+                                .collect()
+                        };
+                        let mut candidate = rendered.as_str();
+                        if candidate.starts_with('(') && candidate.ends_with(')') {
+                            candidate = &candidate[1..candidate.len() - 1];
+                        }
+                        let truncated_default = name.chars().count() == 40
+                            && candidate.chars().take(40).collect::<String>() == name;
+                        if norm(&rendered) == norm(name) || truncated_default {
+                            items.push(rendered);
+                        } else {
+                            items.push(format!("{rendered} AS {}", ident(name, dialect)));
+                        }
                     } else {
                         items.push(rendered);
                     }

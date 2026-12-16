@@ -1,0 +1,10 @@
+{
+  "corpus": "../dendro-parse/tests/corpus/my_regress_sample.json",
+  "dialect": "mysql",
+  "explicit_unsupported": 4193,
+  "parse_error": 37,
+  "samples": [],
+  "silent_loss": 0,
+  "supported": 327,
+  "total": 4557
+}

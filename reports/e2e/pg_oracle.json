@@ -1,0 +1,10 @@
+{
+  "corpus": "../dendro-parse/tests/corpus/pg_oracle.json",
+  "dialect": "pg",
+  "explicit_unsupported": 1584,
+  "parse_error": 29,
+  "samples": [],
+  "silent_loss": 0,
+  "supported": 172,
+  "total": 1785
+}
