@@ -9,8 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dendro_ir::wire::{
-    ColType, Output, OutputSink, PrepareMeta, SqlDialect, SqlError, SqlValue, WireResult,
-    WireSession,
+    ColType, CursorPage, CursorStart, Output, OutputSink, PrepareMeta, SqlDialect, SqlError,
+    SqlValue, WireResult, WireSession,
 };
 
 use crate::pool::{ConnectionPool, PooledConnection};
@@ -159,6 +159,42 @@ impl WireSession for ProxySession {
         self.run_forwarded(|session| session.exec_prepared_stream(name, params, sink))
     }
 
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        let result = self.run_forwarded(|session| {
+            session.open_prepared_cursor(cursor, name, params)
+        });
+        if result.is_err() {
+            self.conn = None;
+        }
+        result
+    }
+
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        let result = self.run_forwarded(|session| session.fetch_cursor(cursor, max_rows, sink));
+        if result.is_err() {
+            self.conn = None;
+        }
+        result
+    }
+
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        let result = self.run_forwarded(|session| session.close_cursor(cursor));
+        if result.is_err() {
+            self.conn = None;
+        }
+        result
+    }
+
     fn close_prepared(&mut self, name: &str) {
         if let Some(conn) = self.conn.as_mut() {
             conn.session_mut().close_prepared(name);
@@ -166,10 +202,10 @@ impl WireSession for ProxySession {
     }
 
     fn reset(&mut self) {
-        if let Some(conn) = self.conn.as_mut() {
-            conn.session_mut().reset();
-            self.txn_status = b'I';
-        }
+        // Dropping the pooled connection resets it on return (or discards it
+        // if a streaming cursor/poisoned state prevents clean reset).
+        self.conn = None;
+        self.txn_status = b'I';
     }
 
     fn txn_status(&self) -> u8 {

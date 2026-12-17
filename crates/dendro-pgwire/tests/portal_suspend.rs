@@ -326,3 +326,146 @@ fn execute_command_output_never_suspends() {
     assert_eq!(exec_prepared_calls.load(Ordering::SeqCst), 1);
     finish(&mut client, worker);
 }
+
+struct CursorMock {
+    exec_calls: Arc<AtomicUsize>,
+    open_calls: Arc<AtomicUsize>,
+    fetch_calls: Arc<AtomicUsize>,
+    close_calls: Arc<AtomicUsize>,
+    active: Option<String>,
+    next: usize,
+}
+
+impl WireSession for CursorMock {
+    fn exec(&mut self, _sql: &str) -> WireResult<Vec<Output>> {
+        Ok(vec![])
+    }
+    fn prepare(&mut self, _name: &str, _sql: &str, _hint: &[ColType]) -> WireResult<PrepareMeta> {
+        Ok(PrepareMeta {
+            param_types: vec![],
+            result_columns: vec![ColumnMeta {
+                name: "x".into(),
+                ty: ColType::Int32,
+            }],
+        })
+    }
+    fn exec_prepared(&mut self, _name: &str, _params: &[SqlValue]) -> WireResult<Output> {
+        self.exec_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Output::Rows(RecordSet {
+            columns: vec![ColumnMeta {
+                name: "x".into(),
+                ty: ColType::Int32,
+            }],
+            rows: (1..=5).map(|n| vec![SqlValue::Int32(n)]).collect(),
+        }))
+    }
+    fn close_prepared(&mut self, _name: &str) {}
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        _name: &str,
+        _params: &[SqlValue],
+    ) -> WireResult<Option<dendro_ir::wire::CursorStart>> {
+        self.open_calls.fetch_add(1, Ordering::SeqCst);
+        self.active = Some(cursor.to_string());
+        self.next = 0;
+        Ok(Some(dendro_ir::wire::CursorStart::Rows {
+            columns: vec![ColumnMeta {
+                name: "x".into(),
+                ty: ColType::Int32,
+            }],
+        }))
+    }
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn dendro_ir::wire::OutputSink,
+    ) -> WireResult<dendro_ir::wire::CursorPage> {
+        self.fetch_calls.fetch_add(1, Ordering::SeqCst);
+        if self.active.as_deref() != Some(cursor) {
+            return Err(dendro_ir::wire::SqlError::new("26000", "no cursor"));
+        }
+        let mut emitted = 0usize;
+        while emitted < max_rows && self.next < 5 {
+            sink.row(&[SqlValue::Int32((self.next + 1) as i32)])?;
+            self.next += 1;
+            emitted += 1;
+        }
+        if self.next >= 5 {
+            self.active = None;
+            Ok(dendro_ir::wire::CursorPage::Completed)
+        } else {
+            Ok(dendro_ir::wire::CursorPage::Suspended)
+        }
+    }
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        self.close_calls.fetch_add(1, Ordering::SeqCst);
+        if self.active.as_deref() == Some(cursor) {
+            self.active = None;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn execute_max_rows_streams_through_session_cursor_without_cache() {
+    let (mut client, server) = common::socket_pair().expect("pair");
+    client
+        .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+        .expect("timeout");
+    let exec_calls = Arc::new(AtomicUsize::new(0));
+    let open_calls = Arc::new(AtomicUsize::new(0));
+    let fetch_calls = Arc::new(AtomicUsize::new(0));
+    let close_calls = Arc::new(AtomicUsize::new(0));
+    let mock = CursorMock {
+        exec_calls: exec_calls.clone(),
+        open_calls: open_calls.clone(),
+        fetch_calls: fetch_calls.clone(),
+        close_calls: close_calls.clone(),
+        active: None,
+        next: 0,
+    };
+    let worker = thread::spawn(move || {
+        let _ = dendro_pgwire::handle_connection(server, Box::new(mock), PgConfig::trust());
+    });
+    client
+        .write_all(&startup_frame("alice", "app"))
+        .expect("startup");
+    read_tags_until_ready(&mut client);
+    prepare_bind(&mut client);
+
+    client.write_all(&execute_frame("p", 2)).expect("execute 1");
+    client.write_all(&execute_frame("p", 2)).expect("execute 2");
+    client.write_all(&execute_frame("p", 2)).expect("execute 3");
+    client.write_all(&sync_frame()).expect("sync");
+    let msgs = read_until_ready(&mut client);
+    let tags: Vec<u8> = msgs.iter().map(|(tag, _)| *tag).collect();
+    assert_eq!(
+        tags,
+        vec![b'D', b'D', b's', b'D', b'D', b's', b'D', b'C', b'Z']
+    );
+    let values: Vec<String> = msgs
+        .iter()
+        .filter(|(tag, _)| *tag == b'D')
+        .map(|(_, payload)| data_row_value(payload))
+        .collect();
+    assert_eq!(values, vec!["1", "2", "3", "4", "5"]);
+    assert_eq!(exec_calls.load(Ordering::SeqCst), 0, "cursor path must not call exec_prepared");
+    assert_eq!(open_calls.load(Ordering::SeqCst), 1);
+    assert!(fetch_calls.load(Ordering::SeqCst) >= 3);
+
+    // Close an active portal invokes close_cursor.
+    prepare_bind(&mut client);
+    client.write_all(&execute_frame("p", 1)).expect("execute partial");
+    client.write_all(&sync_frame()).expect("sync");
+    let partial = read_tags_until_ready(&mut client);
+    assert!(partial.contains(&b's'));
+    let mut close_payload = vec![b'P'];
+    close_payload.extend_from_slice(b"p\0");
+    client.write_all(&fe(b'C', close_payload)).expect("close portal");
+    client.write_all(&sync_frame()).expect("sync");
+    let _ = read_tags_until_ready(&mut client);
+    assert!(close_calls.load(Ordering::SeqCst) >= 1);
+    finish(&mut client, worker);
+}

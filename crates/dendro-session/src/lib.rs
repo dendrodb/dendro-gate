@@ -17,8 +17,8 @@ use dendro_parse::statement::{
     Operation, OrderItem, Query, Script, SelectItem, Stmt, TableRef, Type, Update, ValueDef,
 };
 use dendro_ir::wire::{
-    days_from_civil, to_text, ColType, ColumnMeta, Output, PrepareMeta,
-    RecordSet, SqlValue, WireResult, WireSession,
+    days_from_civil, to_text, ColType, ColumnMeta, CursorPage, CursorStart, Output, OutputSink,
+    PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 use dendro_ir::wire::{SqlDialect, SqlError};
 
@@ -80,6 +80,7 @@ impl MemoryDatabase {
             user: "dendro".to_string(),
             cancel: Arc::new(AtomicBool::new(false)),
             prepared: HashMap::new(),
+            cursor: None,
             txn: None,
             txn_failed: false,
             vars: BTreeMap::new(),
@@ -179,9 +180,17 @@ pub struct MemorySession {
     user: String,
     cancel: Arc<AtomicBool>,
     prepared: HashMap<String, Prepared>,
+    cursor: Option<SessionCursor>,
     txn: Option<Catalog>,
     txn_failed: bool,
     vars: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug)]
+struct SessionCursor {
+    id: String,
+    rows: Vec<Vec<SqlValue>>,
+    pos: usize,
 }
 
 impl MemorySession {
@@ -879,12 +888,91 @@ impl WireSession for MemorySession {
         Ok(outputs.remove(0))
     }
 
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        if self.cursor.is_some() {
+            return Err(SqlError::not_supported("a cursor is already active"));
+        }
+        let prepared = self.prepared.get(name).cloned().ok_or_else(|| {
+            SqlError::new(
+                "26000",
+                format!("prepared statement \"{name}\" does not exist"),
+            )
+        })?;
+        self.check_cancel()?;
+        if self.txn_failed {
+            return Err(SqlError::new(
+                "25P02",
+                "current transaction is aborted, commands ignored until end of transaction block",
+            ));
+        }
+        let mut outputs =
+            self.execute_script(&prepared.script, params, &prepared.meta.param_types)?;
+        if outputs.len() != 1 {
+            return Err(SqlError::internal(format!(
+                "prepared statement produced {} outputs",
+                outputs.len()
+            )));
+        }
+        match outputs.remove(0) {
+            Output::Command { tag, affected } => Ok(Some(CursorStart::Command { tag, affected })),
+            Output::Rows(rs) => {
+                let columns = rs.columns.clone();
+                self.cursor = Some(SessionCursor {
+                    id: cursor.to_string(),
+                    rows: rs.rows,
+                    pos: 0,
+                });
+                Ok(Some(CursorStart::Rows { columns }))
+            }
+        }
+    }
+
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        let Some(state) = self.cursor.as_mut() else {
+            return Err(SqlError::new("26000", "cursor does not exist"));
+        };
+        if state.id != cursor {
+            return Err(SqlError::new("26000", "cursor does not exist"));
+        }
+        let mut emitted = 0usize;
+        while emitted < max_rows && state.pos < state.rows.len() {
+            let row = state.rows[state.pos].clone();
+            state.pos += 1;
+            sink.row(&row)?;
+            emitted += 1;
+        }
+        if state.pos >= state.rows.len() {
+            self.cursor = None;
+            Ok(CursorPage::Completed)
+        } else {
+            Ok(CursorPage::Suspended)
+        }
+    }
+
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        if self.cursor.as_ref().is_some_and(|state| state.id == cursor) {
+            self.cursor = None;
+        }
+        Ok(())
+    }
+
     fn close_prepared(&mut self, name: &str) {
         self.prepared.remove(name);
     }
 
     fn reset(&mut self) {
         self.prepared.clear();
+        self.cursor = None;
         self.vars.clear();
         self.txn.take();
         self.txn_failed = false;

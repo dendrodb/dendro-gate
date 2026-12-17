@@ -14,7 +14,10 @@
 use std::collections::HashMap;
 use std::io;
 
-use dendro_ir::wire::{to_text, ColType, ColumnMeta, Output, OutputSink, SqlValue, WireResult};
+use dendro_ir::wire::{
+    to_text, ColType, ColumnMeta, CursorPage, CursorStart, Output, OutputSink, SqlValue,
+    WireResult,
+};
 use dendro_ir::wire::{PrepareMeta, WireSession};
 use dendro_ir::wire::SqlError;
 
@@ -53,6 +56,12 @@ struct Portal {
 /// portal 缓存的结果；Rows 预渲染为文本行，避免每次续传重复转换
 enum PortalResult {
     Command(String),
+    /// Pull cursor backed by the session (PG portal streaming; no page cache).
+    Streaming {
+        columns: Vec<ColumnMeta>,
+        formats: Vec<i16>,
+        rows_sent: usize,
+    },
     Rows {
         /// 列型已按 Parse 时的描述对齐（binary 编码依赖它）
         columns: Vec<ColumnMeta>,
@@ -86,42 +95,27 @@ impl ExtendedState {
 }
 
 
-/// Streaming Execute sink for PG extended protocol (no RowDescription; caller
-/// already described or client knows result format).
-struct PgExecuteSink<'a> {
+/// Streaming sink for cursor fetch pages (no RowDescription; rows only).
+struct PgCursorSink<'a> {
     pg: &'a mut PgStream,
     columns: Vec<ColumnMeta>,
     formats: Vec<i16>,
-    override_columns: Option<Vec<ColumnMeta>>,
-    rows: usize,
-    last_tag: String,
+    emitted: usize,
 }
 
-impl<'a> PgExecuteSink<'a> {
+impl<'a> PgCursorSink<'a> {
     fn sink_err(e: io::Error) -> SqlError {
         SqlError::io(format!("sink: {e}"))
     }
 }
 
-impl OutputSink for PgExecuteSink<'_> {
-    fn command(&mut self, tag: &str, _affected: u64) -> WireResult<()> {
-        self.last_tag = tag.to_string();
-        self.pg.send(&BeMessage::CommandComplete(tag.to_string()));
-        self.pg.flush().map_err(Self::sink_err)
-    }
-
-    fn begin_rows(&mut self, columns: &[ColumnMeta]) -> WireResult<()> {
-        let mut columns = columns.to_vec();
-        if let Some(over) = &self.override_columns {
-            if over.len() == columns.len() {
-                columns = over.clone();
-            }
-        }
-        self.columns = columns;
-        self.rows = 0;
+impl OutputSink for PgCursorSink<'_> {
+    fn command(&mut self, _tag: &str, _affected: u64) -> WireResult<()> {
         Ok(())
     }
-
+    fn begin_rows(&mut self, _columns: &[ColumnMeta]) -> WireResult<()> {
+        Ok(())
+    }
     fn row(&mut self, row: &[SqlValue]) -> WireResult<()> {
         let text_row: Vec<Option<String>> = row
             .iter()
@@ -135,15 +129,11 @@ impl OutputSink for PgExecuteSink<'_> {
             .collect();
         self.pg
             .send(&simple_query::data_row(&self.columns, &text_row, &self.formats));
-        self.rows += 1;
+        self.emitted += 1;
         self.pg.flush().map_err(Self::sink_err)
     }
-
     fn end_rows(&mut self) -> WireResult<()> {
-        let tag = format!("SELECT {}", self.rows);
-        self.last_tag = tag.clone();
-        self.pg.send(&BeMessage::CommandComplete(tag));
-        self.pg.flush().map_err(Self::sink_err)
+        Ok(())
     }
 }
 
@@ -302,13 +292,8 @@ pub(crate) fn handle_message(
             }
         },
         FeMessage::Execute { portal, max_rows } => {
-            let Some(portal_snapshot) = st.portals.get(&portal).map(|p| {
-                (
-                    p.stmt.clone(),
-                    p.params.clone(),
-                    p.result_formats.clone(),
-                    p.result.is_none(),
-                )
+            let Some((stmt_name, params, result_formats)) = st.portals.get(&portal).map(|p| {
+                (p.stmt.clone(), p.params.clone(), p.result_formats.clone())
             }) else {
                 st.in_error = true;
                 pg.send(&error::error_response(&ExtendedState::unknown_portal(
@@ -316,39 +301,77 @@ pub(crate) fn handle_message(
                 )));
                 return Ok(Flow::Continue);
             };
-            let (stmt_name, params, result_formats, first_execute) = portal_snapshot;
-            // Streaming path: unlimited Execute (`max_rows <= 0`) with no cached
-            // portal result streams rows directly with backpressure. Explicit
-            // max_rows > 0 (cursor/PortalSuspended resumes) keeps the bounded
-            // portal cache path below.
-            if first_execute && max_rows <= 0 {
-                let override_columns = st
-                    .prepared
-                    .get(&stmt_name)
-                    .map(|m| m.result_columns.clone());
-                let result = {
-                    let mut sink = PgExecuteSink {
-                        pg,
-                        columns: Vec::new(),
-                        formats: result_formats,
-                        override_columns,
-                        rows: 0,
-                        last_tag: String::new(),
-                    };
-                    let res = crate::cancel::run(cancel_reg, statement_timeout, || {
-                        sess.exec_prepared_stream(&stmt_name, &params, &mut sink)
-                    });
-                    match res {
-                        Ok(()) => Ok(sink.last_tag.clone()),
-                        Err(e) => Err(e),
-                    }
-                };
-                match result {
-                    Ok(tag) => {
+
+            // First Execute: prefer pull-based session cursor (true streaming,
+            // no page cache). Fall back to materialized exec_prepared only for
+            // sessions that do not implement open_prepared_cursor.
+            let first_execute = st
+                .portals
+                .get(&portal)
+                .is_some_and(|p| p.result.is_none());
+            if first_execute {
+                let opened = crate::cancel::run(cancel_reg, statement_timeout, || {
+                    sess.open_prepared_cursor(&portal, &stmt_name, &params)
+                });
+                match opened {
+                    Ok(Some(CursorStart::Command { tag, .. })) => {
+                        pg.send(&BeMessage::CommandComplete(tag.clone()));
                         if let Some(p) = st.portals.get_mut(&portal) {
                             p.result = Some(PortalResult::Command(tag));
                         }
                         return Ok(Flow::Continue);
+                    }
+                    Ok(Some(CursorStart::Rows { mut columns })) => {
+                        if let Some(meta) = st.prepared.get(&stmt_name) {
+                            if meta.result_columns.len() == columns.len() {
+                                columns = meta.result_columns.clone();
+                            }
+                        }
+                        if let Some(p) = st.portals.get_mut(&portal) {
+                            p.result = Some(PortalResult::Streaming {
+                                columns,
+                                formats: result_formats.clone(),
+                                rows_sent: 0,
+                            });
+                        }
+                    }
+                    Ok(None) => {
+                        // Legacy fallback: materialize once and cache rows.
+                        let fallback = crate::cancel::run(cancel_reg, statement_timeout, || {
+                            sess.exec_prepared(&stmt_name, &params)
+                        });
+                        match fallback {
+                            Ok(Output::Command { tag, .. }) => {
+                                pg.send(&BeMessage::CommandComplete(tag.clone()));
+                                if let Some(p) = st.portals.get_mut(&portal) {
+                                    p.result = Some(PortalResult::Command(tag));
+                                }
+                                return Ok(Flow::Continue);
+                            }
+                            Ok(Output::Rows(rs)) => {
+                                let mut columns = rs.columns.clone();
+                                if let Some(meta) = st.prepared.get(&stmt_name) {
+                                    if meta.result_columns.len() == columns.len() {
+                                        columns = meta.result_columns.clone();
+                                    }
+                                }
+                                let text_rows = rs.text_rows();
+                                let tag = format!("SELECT {}", text_rows.len());
+                                if let Some(p) = st.portals.get_mut(&portal) {
+                                    p.next_row = 0;
+                                    p.result = Some(PortalResult::Rows {
+                                        columns,
+                                        text_rows,
+                                        tag,
+                                    });
+                                }
+                            }
+                            Err(e) => {
+                                st.in_error = true;
+                                pg.send(&error::error_response(&e));
+                                return Ok(Flow::Continue);
+                            }
+                        }
                     }
                     Err(e) => {
                         st.in_error = true;
@@ -360,6 +383,69 @@ pub(crate) fn handle_message(
                     }
                 }
             }
+
+            // Streaming cursor fetch (first page or resumed max_rows>0 portal).
+            let streaming = st.portals.get(&portal).and_then(|p| match &p.result {
+                Some(PortalResult::Streaming {
+                    columns,
+                    formats,
+                    rows_sent,
+                }) => Some((columns.clone(), formats.clone(), *rows_sent)),
+                _ => None,
+            });
+            if let Some((columns, formats, rows_sent_before)) = streaming {
+                let limit = if max_rows > 0 {
+                    max_rows as usize
+                } else {
+                    usize::MAX
+                };
+                let fetched = {
+                    let mut sink = PgCursorSink {
+                        pg,
+                        columns: columns.clone(),
+                        formats: formats.clone(),
+                        emitted: 0,
+                    };
+                    let res = crate::cancel::run(cancel_reg, statement_timeout, || {
+                        sess.fetch_cursor(&portal, limit, &mut sink)
+                    });
+                    (res, sink.emitted)
+                };
+                let (res, emitted) = fetched;
+                match res {
+                    Ok(CursorPage::Suspended) => {
+                        pg.send(&BeMessage::PortalSuspended);
+                        if let Some(p) = st.portals.get_mut(&portal) {
+                            p.result = Some(PortalResult::Streaming {
+                                columns,
+                                formats,
+                                rows_sent: rows_sent_before + emitted,
+                            });
+                        }
+                    }
+                    Ok(CursorPage::Completed) => {
+                        let total = rows_sent_before + emitted;
+                        let tag = format!("SELECT {total}");
+                        pg.send(&BeMessage::CommandComplete(tag.clone()));
+                        if let Some(p) = st.portals.get_mut(&portal) {
+                            p.result = Some(PortalResult::Command(tag));
+                        }
+                    }
+                    Err(e) => {
+                        st.in_error = true;
+                        let _ = sess.close_cursor(&portal);
+                        if let Some(p) = st.portals.get_mut(&portal) {
+                            p.result = None;
+                        }
+                        if e.state == "58030" && e.message.starts_with("sink:") {
+                            return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message));
+                        }
+                        pg.send(&error::error_response(&e));
+                    }
+                }
+                return Ok(Flow::Continue);
+            }
+
             let Some(p) = st.portals.get_mut(&portal) else {
                 st.in_error = true;
                 pg.send(&error::error_response(&ExtendedState::unknown_portal(
@@ -368,57 +454,17 @@ pub(crate) fn handle_message(
                 return Ok(Flow::Continue);
             };
 
-            // 首次 Execute：调用引擎并缓存结果；后续续传不再触碰引擎。
-            // CancelRequest / statement_timeout 只作用于这条路（挂起后的续发是
-            // 纯发送，不会被取消）。
-            if p.result.is_none() {
-                match crate::cancel::run(cancel_reg, statement_timeout, || {
-                    sess.exec_prepared(&p.stmt, &p.params)
-                }) {
-                    Ok(Output::Command { tag, .. }) => {
-                        // Command 无行可分片：立即 CommandComplete，不发 PortalSuspended
-                        pg.send(&BeMessage::CommandComplete(tag.clone()));
-                        p.result = Some(PortalResult::Command(tag));
-                        return Ok(Flow::Continue);
-                    }
-                    Ok(Output::Rows(rs)) => {
-                        // 列型对齐：以 Parse 时的描述口径为准（执行期按数据推断会窄化，
-                        // 如 i64 值 1 落成 Int32 → binary 编码 4B，客户端按 int8 解必炸）
-                        let mut columns = rs.columns.clone();
-                        if let Some(meta) = st.prepared.get(&p.stmt) {
-                            if meta.result_columns.len() == columns.len() {
-                                columns = meta.result_columns.clone();
-                            }
-                        }
-                        let text_rows = rs.text_rows();
-                        let tag = format!("SELECT {}", text_rows.len());
-                        p.next_row = 0;
-                        p.result = Some(PortalResult::Rows {
-                            columns,
-                            text_rows,
-                            tag,
-                        });
-                    }
-                    Err(e) => {
-                        st.in_error = true;
-                        pg.send(&error::error_response(&e));
-                        return Ok(Flow::Continue);
-                    }
-                }
-            }
-
             match p.result.as_ref().expect("result cached above") {
                 PortalResult::Command(tag) => {
-                    // 已完成 portal 重复 Execute：PG 语义为再回一次 CommandComplete
                     pg.send(&BeMessage::CommandComplete(tag.clone()));
                 }
+                PortalResult::Streaming { .. } => unreachable!("handled above"),
                 PortalResult::Rows {
                     columns,
                     text_rows,
                     tag,
                 } => {
                     let remaining = text_rows.len() - p.next_row;
-                    // max_rows <= 0 = 不限制；>0 = 本次最多发 max_rows 行
                     let limit = if max_rows > 0 {
                         (max_rows as usize).min(remaining)
                     } else {
@@ -445,6 +491,12 @@ pub(crate) fn handle_message(
                     st.prepared.remove(&name);
                 }
                 b'P' => {
+                    let active_cursor = st.portals.get(&name).is_some_and(|p| {
+                        matches!(p.result, Some(PortalResult::Streaming { .. }))
+                    });
+                    if active_cursor {
+                        let _ = sess.close_cursor(&name);
+                    }
                     st.portals.remove(&name);
                 }
                 _ => {} // 其他 kind 容错：仍然 CloseComplete

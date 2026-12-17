@@ -22,7 +22,9 @@
     默认兼容旧实现；PG/MySQL 客户端与服务端、`ProxySession` 覆盖为逐行
     读写并 flush，下游阻塞通过 socket 写回压传回上游（有界 prefetch）。
   - `tests/streaming.rs`：PG/MySQL 增量流式到达、PG 背压有界预取测试；
-    既有 PortalSuspended/游标协议语义保持。
+  - 2026-12-17 拉取式游标：IR `open_prepared_cursor/fetch_cursor/close_cursor`
+    贯通 PG PortalSuspended（Portal 逐页 fetch）与 MySQL COM_STMT_FETCH，
+    客户端停止读取即可保持上游 wire 背压；旧物化页缓存仅作 fallback。
 
 - [ ] **SA3 TLS 终止与身份边界**
   - 现状（2026-12-12）：wire 层可选 TLS 已落地（rustls + ring，PG/MySQL 共用
@@ -33,8 +35,11 @@
     当前是单向 TLS、单证书。
   - 范围（2026-12-12，dendro-ir ADR-003）：v1 仅服务端认证；SNI 多证书、
     客户端证书（mTLS）、证书热轮换明确在 v1 范围外，不再是未决项。
-  - 未决：TLS 终止位置（gateway vs caller）、与 OIDC/SCRAM 的组合；
-    认证仍是 trust/cleartext 配置。
+  - 未决：TLS 终止位置（gateway vs caller）；SNI 多证书/证书热轮换仍按 v1 范围外。
+  - 2026-12-17 认证补齐：PG 服务端支持 trust/cleartext/MD5/SCRAM-SHA-256/
+    mTLS `cert`（CN 或 `cert_user_map`）/SASL `OAUTHBEARER`（`OAuthValidator`
+    钩子，对应 PG validator 扩展点；内置静态 validator 供测试）；
+    上游 PG 客户端支持 OAuth bearer token；mTLS client helper 已提供。
   - 进展（2026-12-17）：CLI 支持 `--tls-cert/--tls-key` 与 `--pg-password`/
     `--mysql-password`；测试改为跨平台回环 TCP；psql 已对真实网关 CLI 做 CRUD/
     \bind 冒烟。仍需真实 psql TLS/mysql client/JDBC TLS 冒烟与配置文档验证。

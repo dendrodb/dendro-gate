@@ -191,6 +191,10 @@ pub struct RowField {
 pub enum BeMessage {
     AuthenticationOk,
     AuthenticationCleartextPassword,
+    AuthenticationMd5Password([u8; 4]),
+    AuthenticationSasl(Vec<String>),
+    AuthenticationSaslContinue(Vec<u8>),
+    AuthenticationSaslFinal(Vec<u8>),
     BackendKeyData {
         pid: i32,
         secret: u32,
@@ -245,6 +249,37 @@ pub fn write_be_message(buf: &mut BytesMut, msg: &BeMessage) {
         BeMessage::AuthenticationCleartextPassword => {
             buf.put_u8(b'R');
             write_body(buf, |b| b.put_i32(3)); // AuthenticationCleartextPassword
+        }
+        BeMessage::AuthenticationMd5Password(salt) => {
+            buf.put_u8(b'R');
+            write_body(buf, |b| {
+                b.put_i32(5); // AuthenticationMD5Password
+                b.put_slice(salt);
+            });
+        }
+        BeMessage::AuthenticationSasl(mechanisms) => {
+            buf.put_u8(b'R');
+            write_body(buf, |b| {
+                b.put_i32(10); // AuthenticationSASL
+                for mech in mechanisms {
+                    write_cstr(b, mech);
+                }
+                b.put_u8(0);
+            });
+        }
+        BeMessage::AuthenticationSaslContinue(data) => {
+            buf.put_u8(b'R');
+            write_body(buf, |b| {
+                b.put_i32(11); // AuthenticationSASLContinue
+                b.put_slice(data);
+            });
+        }
+        BeMessage::AuthenticationSaslFinal(data) => {
+            buf.put_u8(b'R');
+            write_body(buf, |b| {
+                b.put_i32(12); // AuthenticationSASLFinal
+                b.put_slice(data);
+            });
         }
         BeMessage::BackendKeyData { pid, secret } => {
             buf.put_u8(b'K');
@@ -433,6 +468,48 @@ impl Write for NullIo {
     }
 }
 
+/// 服务端 TLS 流包装：在每次 I/O 后捕获 rustls 握手得到的客户端证书。
+struct TlsServerStream {
+    stream: rustls::StreamOwned<rustls::ServerConnection, BoxedIo>,
+    peer_cert: Arc<std::sync::Mutex<Option<Vec<u8>>>>,
+}
+
+impl TlsServerStream {
+    fn capture_peer_cert(&self) {
+        if let Some(certs) = self.stream.conn.peer_certificates() {
+            if let Some(cert) = certs.first() {
+                if let Ok(mut slot) = self.peer_cert.lock() {
+                    if slot.is_none() {
+                        *slot = Some(cert.as_ref().to_vec());
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Read for TlsServerStream {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.stream.read(buf);
+        self.capture_peer_cert();
+        n
+    }
+}
+
+impl Write for TlsServerStream {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        let n = self.stream.write(buf);
+        self.capture_peer_cert();
+        n
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let r = self.stream.flush();
+        self.capture_peer_cert();
+        r
+    }
+}
+
 /// 一条连接上的缓冲读写器。
 ///
 /// 读侧用 `BufReader`（阻塞 read_exact），写侧聚合到 `wbuf`，
@@ -444,6 +521,7 @@ impl Write for NullIo {
 pub struct PgStream {
     r: BufReader<BoxedIo>,
     wbuf: BytesMut,
+    peer_cert: Option<Arc<std::sync::Mutex<Option<Vec<u8>>>>>,
 }
 
 impl PgStream {
@@ -451,6 +529,7 @@ impl PgStream {
         Self {
             r: BufReader::with_capacity(16 * 1024, BoxedIo(Box::new(inner))),
             wbuf: BytesMut::with_capacity(16 * 1024),
+            peer_cert: None,
         }
     }
 
@@ -481,9 +560,21 @@ impl PgStream {
                 format!("TLS server config rejected: {e}"),
             )
         })?;
-        let tls = rustls::StreamOwned::new(conn, BoxedIo(inner));
+        let peer_cert = Arc::new(std::sync::Mutex::new(None));
+        let tls = TlsServerStream {
+            stream: rustls::StreamOwned::new(conn, BoxedIo(inner)),
+            peer_cert: peer_cert.clone(),
+        };
         self.r = BufReader::with_capacity(16 * 1024, BoxedIo(Box::new(tls)));
+        self.peer_cert = Some(peer_cert);
         Ok(())
+    }
+
+    /// 客户端证书 DER（TLS 握手完成且客户端提供证书时可用）。
+    pub fn peer_certificate_der(&self) -> Option<Vec<u8>> {
+        self.peer_cert
+            .as_ref()
+            .and_then(|slot| slot.lock().ok().and_then(|guard| guard.clone()))
     }
 
     /// 读一个字节；干净 EOF（消息边界处）返回 None

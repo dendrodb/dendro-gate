@@ -30,6 +30,7 @@
 #![deny(unsafe_code)]
 
 pub mod cancel;
+mod cert;
 pub mod client;
 pub mod codec;
 pub mod error;
@@ -65,6 +66,101 @@ pub trait PasswordAuthenticator: Send + Sync {
     fn verify(&self, user: &str, database: Option<&str>, password: &str) -> bool;
 }
 
+/// 服务端口令存储抽象（MD5 / SCRAM-SHA-256 认证需要取得用户口令明文或等价
+/// 密钥材料；实现方可接入外部凭据系统）。
+pub trait PasswordStore: Send + Sync {
+    fn password_for(&self, user: &str, database: Option<&str>) -> Option<String>;
+}
+
+/// 单口令静态 store（忽略用户名/库名）。
+#[derive(Clone, Debug)]
+pub struct StaticPasswordStore {
+    password: String,
+}
+
+impl StaticPasswordStore {
+    pub fn new(password: impl Into<String>) -> Self {
+        Self {
+            password: password.into(),
+        }
+    }
+}
+
+impl PasswordStore for StaticPasswordStore {
+    fn password_for(&self, _user: &str, _database: Option<&str>) -> Option<String> {
+        Some(self.password.clone())
+    }
+}
+
+/// OAuth/OIDC bearer token 校验抽象（对齐 PG SASL OAUTHBEARER）。
+pub trait OAuthValidator: Send + Sync {
+    /// 校验 `token` 是否允许用户 `user`（连接请求用户）访问 `database`。
+    fn validate(
+        &self,
+        token: &str,
+        user: &str,
+        database: Option<&str>,
+    ) -> dendro_ir::wire::WireResult<()>;
+}
+
+/// 静态 bearer token 校验器（集成测试/演示；生产实现应校验 JWT/JWKS 等）。
+#[derive(Clone, Debug)]
+pub struct StaticOAuthValidator {
+    token: String,
+    user: Option<String>,
+}
+
+impl StaticOAuthValidator {
+    pub fn new(token: impl Into<String>) -> Self {
+        Self {
+            token: token.into(),
+            user: None,
+        }
+    }
+
+    pub fn with_user(mut self, user: impl Into<String>) -> Self {
+        self.user = Some(user.into());
+        self
+    }
+}
+
+impl OAuthValidator for StaticOAuthValidator {
+    fn validate(
+        &self,
+        token: &str,
+        user: &str,
+        _database: Option<&str>,
+    ) -> dendro_ir::wire::WireResult<()> {
+        if token == self.token
+            && self
+                .user
+                .as_deref()
+                .map(|allowed| allowed.eq_ignore_ascii_case(user))
+                .unwrap_or(true)
+        {
+            Ok(())
+        } else {
+            Err(dendro_ir::wire::SqlError::new(
+                "28P01",
+                format!("OAuth bearer authentication failed for user \"{user}\""),
+            ))
+        }
+    }
+}
+
+/// PostgreSQL 风格服务端认证方式（对齐 PG `pg_hba.conf` 常见方法）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PgAuthMethod {
+    Trust,
+    Cleartext,
+    Md5,
+    ScramSha256,
+    /// mTLS 客户端证书认证（`cert`）：证书 CN（或 `cert_user_map` 映射）须匹配启动用户。
+    Cert,
+    /// SASL `OAUTHBEARER`（OAuth/OIDC）：由 `oauth_validator` 校验 token。
+    OAuth,
+}
+
 use crate::codec::{FeMessage, PgStream};
 
 /// 连接级配置（SPEC 10 §8：认证 trust / cleartext）
@@ -74,6 +170,14 @@ pub struct PgConfig {
     pub password: Option<String>,
     /// 可插拔认证器（优先于 `password`）。
     pub authenticator: Option<Arc<dyn PasswordAuthenticator>>,
+    /// 显式认证方式；None 时按 password/authenticator 推导（有则 Cleartext，否则 Trust）。
+    pub auth_method: Option<PgAuthMethod>,
+    /// MD5 / SCRAM-SHA-256 使用的口令存储（缺省时回退 `password`）。
+    pub password_store: Option<Arc<dyn PasswordStore>>,
+    /// OAuth/OIDC（SASL OAUTHBEARER）校验器。
+    pub oauth_validator: Option<Arc<dyn OAuthValidator>>,
+    /// `Cert` 方式下证书 CN → 数据库用户名映射（缺省要求 CN == 启动用户）。
+    pub cert_user_map: std::collections::HashMap<String, String>,
     /// 连接数守卫（S-3）：超限回 FATAL 53300 后断开；None = 不限。
     /// 由服务器装配提供（PG/MySQL 共享同一计数器）
     pub conn_guard: Option<std::sync::Arc<dendro_ir::wire::ConnGuard>>,
@@ -97,6 +201,10 @@ impl std::fmt::Debug for PgConfig {
         f.debug_struct("PgConfig")
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("authenticator", &self.authenticator.is_some())
+            .field("auth_method", &self.auth_method)
+            .field("password_store", &self.password_store.is_some())
+            .field("oauth_validator", &self.oauth_validator.is_some())
+            .field("cert_user_map_len", &self.cert_user_map.len())
             .field("conn_guard", &self.conn_guard.is_some())
             .field("tls", &self.tls.is_some())
             .field("statement_timeout", &self.statement_timeout)
@@ -110,6 +218,10 @@ impl PgConfig {
         Self {
             password: None,
             authenticator: None,
+            auth_method: None,
+            password_store: None,
+            oauth_validator: None,
+            cert_user_map: std::collections::HashMap::new(),
             conn_guard: None,
             tls: None,
             statement_timeout: None,

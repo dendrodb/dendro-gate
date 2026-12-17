@@ -86,3 +86,80 @@ pub fn client_config_from_pem_files(ca_path: impl AsRef<Path>) -> io::Result<Arc
     })?;
     client_config_from_pem(&ca_pem)
 }
+
+/// 从 PEM 字节构建要求客户端证书的 mTLS 服务端配置（PG `cert` 认证用）。
+/// `client_ca_pem` 为受信任客户端 CA 根证书。
+pub fn server_config_from_pem_mtls(
+    cert_pem: &[u8],
+    key_pem: &[u8],
+    client_ca_pem: &[u8],
+) -> io::Result<Arc<ServerConfig>> {
+    let certs = rustls_pemfile::certs(&mut &cert_pem[..])
+        .collect::<Result<Vec<CertificateDer<'static>>, io::Error>>()?;
+    if certs.is_empty() {
+        return Err(invalid("TLS cert PEM contains no certificates"));
+    }
+    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &key_pem[..])?
+        .ok_or_else(|| invalid("TLS key PEM contains no private key"))?;
+    let client_certs = rustls_pemfile::certs(&mut &client_ca_pem[..])
+        .collect::<Result<Vec<CertificateDer<'static>>, io::Error>>()?;
+    if client_certs.is_empty() {
+        return Err(invalid("TLS client CA PEM contains no certificates"));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in client_certs {
+        roots
+            .add(cert)
+            .map_err(|e| invalid(format!("invalid client CA certificate: {e}")))?;
+    }
+    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
+        .build()
+        .map_err(|e| invalid(format!("invalid client cert verifier config: {e}")))?;
+    let config = ServerConfig::builder()
+        .with_client_cert_verifier(verifier)
+        .with_single_cert(certs, key)
+        .map_err(|e| invalid(format!("invalid TLS certificate/key pair: {e}")))?;
+    Ok(Arc::new(config))
+}
+
+/// 从 PEM 文件路径构建 mTLS 服务端配置。
+pub fn server_config_from_pem_mtls_files(
+    cert_path: impl AsRef<Path>,
+    key_path: impl AsRef<Path>,
+    client_ca_path: impl AsRef<Path>,
+) -> io::Result<Arc<ServerConfig>> {
+    let cert_pem = fs::read(cert_path.as_ref()).map_err(|e| invalid(format!("read TLS cert: {e}")))?;
+    let key_pem = fs::read(key_path.as_ref()).map_err(|e| invalid(format!("read TLS key: {e}")))?;
+    let client_ca_pem =
+        fs::read(client_ca_path.as_ref()).map_err(|e| invalid(format!("read TLS client CA: {e}")))?;
+    server_config_from_pem_mtls(&cert_pem, &key_pem, &client_ca_pem)
+}
+
+/// 从 PEM 字节构建 TLS 客户端配置并启用 mTLS 客户端证书。
+pub fn client_config_from_pem_with_client_cert(
+    ca_pem: &[u8],
+    cert_pem: &[u8],
+    key_pem: &[u8],
+) -> io::Result<Arc<rustls::ClientConfig>> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_pemfile::certs(&mut &ca_pem[..]) {
+        roots
+            .add(cert?)
+            .map_err(|e| invalid(format!("invalid TLS CA certificate: {e}")))?;
+    }
+    if roots.is_empty() {
+        return Err(invalid("TLS CA PEM contains no certificates"));
+    }
+    let certs = rustls_pemfile::certs(&mut &cert_pem[..])
+        .collect::<Result<Vec<CertificateDer<'static>>, io::Error>>()?;
+    if certs.is_empty() {
+        return Err(invalid("TLS client cert PEM contains no certificates"));
+    }
+    let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &key_pem[..])?
+        .ok_or_else(|| invalid("TLS client key PEM contains no private key"))?;
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_client_auth_cert(certs, key)
+        .map_err(|e| invalid(format!("invalid client cert/key: {e}")))?;
+    Ok(Arc::new(config))
+}

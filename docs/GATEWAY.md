@@ -57,8 +57,15 @@ watcher 向上游发送 CancelRequest；MySQL 前端连接注册连接 id，`KIL
 exec_prepared_stream}` 默认兼容物化实现，PG/MySQL 客户端、wire 服务端与
 `ProxySession` 覆盖为逐行转发。下游 socket 写阻塞时上游客户端停止读 socket，
 自然把背压传回上游数据库；Simple Query / MySQL COM_QUERY / 非游标 prepared
-均为有界内存逐行 flush。显式 PG `max_rows>0` Portal 续传与 MySQL
-`CURSOR_TYPE_READ_ONLY` 服务端游标仍按协议语义缓存页以支持多次 FETCH。
+均为有界内存逐行 flush。
+
+**游标/portal 流式**：IR `WireSession::{open_prepared_cursor, fetch_cursor,
+close_cursor}` 提供拉取式游标契约。PG Extended `Execute(max_rows)` 通过
+`CursorStart/Rows + fetch_cursor` 逐页拉取并发出 PortalSuspended，MySQL
+`CURSOR_TYPE_READ_ONLY` + `COM_STMT_FETCH` 逐步从 session cursor 拉取 binary
+行；PG/MySQL 客户端在暂停处保留 wire 流位置（不整表缓存页），ProxySession
+直接转发到上游连接。仅当 session 未实现拉取游标（默认返回 `None`）时回退旧的
+单页物化缓存路径。
 
 CLI/配置：
 
@@ -92,6 +99,10 @@ CLI（同时支持同名环境变量）：
 | `--mysql-port` | `DENDRO_GATE_MYSQL_PORT` | `13306` | `0` 关闭 MySQL 监听 |
 | `--pg-password` / `--mysql-password` / `--password` | `DENDRO_GATE_{PG,MYSQL}_PASSWORD` | 无（trust） | PG cleartext / MySQL native password |
 | `--tls-cert` / `--tls-key` | `DENDRO_GATE_TLS_{CERT,KEY}` | 无 | must be supplied together; PEM cert chain + private key |
+| `--tls-client-ca` | `DENDRO_GATE_TLS_CLIENT_CA` | 无 | PEM client CA roots；配置后启用 PG mTLS |
+| `--pg-auth` | `DENDRO_GATE_PG_AUTH` | auto | `trust`/`password`/`md5`/`scram-sha-256`/`cert`/`oauth` |
+| `--pg-oauth-token` | `DENDRO_GATE_PG_OAUTH_TOKEN` | 无 | `--pg-auth oauth` 静态 bearer token（测试/演示；生产用 `OAuthValidator`） |
+| `--pg-cert-user-map` | `DENDRO_GATE_PG_CERT_USER_MAP` | 无 | 证书 CN→DB user 映射（`CN=USER`，可重复/逗号分隔） |
 | `--max-connections` | — | `1000` | PG+MySQL 共享并发连接上限；`0` 不限 |
 | `--statement-timeout-ms` | — | `0` | PG 默认语句超时（startup 参数可覆盖） |
 | `--server-version` | — | `8.0.36-dendro` | MySQL handshake 版本串 |
@@ -157,6 +168,9 @@ gateway 只做服务端装配与 wire 协议组合。
 - CHECK/FOREIGN KEY/复杂 DDL、CTE/子查询/集合运算/窗口/存储过程/COPY/LISTEN 等
   归一化阶段显式 `0A000` 或语句不支持；
 - 大结果集流式/背压、真正的分布式取消、mTLS/SNI/证书热轮换（ADR-003 v1 范围外）；
-- 服务端认证仅 trust / PG cleartext / MySQL native password（且提供 `AuthProvider`
-  适配钩子）；上游客户端支持 PG cleartext/MD5/SCRAM-SHA-256 与 MySQL
-  native/caching_sha2（fast-auth + 明文 RSA full-auth + TLS full-auth）；OIDC 未接。
+- PG 服务端认证对齐：trust / cleartext / MD5 / SCRAM-SHA-256 / mTLS `cert`
+  （CN 或 `cert_user_map` 映射）/ SASL `OAUTHBEARER`（`OAuthValidator` 可插拔，
+  对齐 PG `oauth_validator_libraries` 扩展点；内置 `StaticOAuthValidator` 供测试）；
+  MySQL 服务端仍 trust/cleartext/native password + `CredentialStore` 钩子；
+- 上游客户端支持 PG cleartext/MD5/SCRAM-SHA-256/OAuth token 与 MySQL
+  native/caching_sha2（fast-auth + 明文 RSA public-key full-auth + TLS full-auth）。

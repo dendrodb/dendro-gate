@@ -10,7 +10,7 @@
 
 value Protocol { kind: pg | mysql }
 value TxnStatus { kind: idle | in_transaction | failed }
-value AuthMode { kind: trust | password }
+value AuthMode { kind: trust | password | md5 | scram_sha256 | cert | oauth }
 
 entity GatewayConfig {
     host: String
@@ -86,7 +86,8 @@ rule ConfigHostIsPresent {
 
 rule AuthModeIsSupported {
     when: cfg: GatewayConfig.created
-    ensures: cfg.auth = trust or cfg.auth = password
+    ensures: cfg.auth = trust or cfg.auth = password or cfg.auth = md5
+        or cfg.auth = scram_sha256 or cfg.auth = cert or cfg.auth = oauth
 }
 
 rule TlsFlagIsBoolean {
@@ -218,4 +219,29 @@ rule AuthFlowSupportIsExplicit {
         and flow.mechanism != ""
         and (flow.rsa_public_key = true or flow.rsa_public_key = false)
         and (flow.tls = true or flow.tls = false)
+}
+
+-- Cursor/portal streaming (2026-12-17): pull-based cursor contract in
+-- dendro-ir::wire; PG PortalSuspended and MySQL server cursors fetch pages
+-- from a session cursor instead of materializing the entire result.
+entity CursorContract {
+    pull_based: Boolean
+    page_limit_non_negative: Boolean
+    backpressure: Boolean
+}
+
+entity CursorPageState {
+    suspended: Boolean
+    completed: Boolean
+}
+
+rule CursorContractIsPullBased {
+    when: cursor: CursorContract.created
+    ensures: cursor.pull_based = true and cursor.page_limit_non_negative = true
+        and cursor.backpressure = true
+}
+
+rule CursorPageStateIsExplicit {
+    when: page: CursorPageState.created
+    ensures: page.suspended = true or page.completed = true
 }

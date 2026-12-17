@@ -422,3 +422,150 @@ fn unknown_stmt_fetch_is_1243() {
     assert_eq!(err_code(&packets[0]), 1243);
     assert_eq!(err_state(&packets[0]), "HY000");
 }
+
+struct CursorMock {
+    exec_calls: usize,
+    open_calls: usize,
+    fetch_calls: usize,
+    close_calls: usize,
+    active: Option<String>,
+    next: usize,
+}
+
+impl WireSession for CursorMock {
+    fn exec(&mut self, _sql: &str) -> WireResult<Vec<Output>> {
+        Ok(Vec::new())
+    }
+    fn prepare(&mut self, _name: &str, _sql: &str, _hint: &[ColType]) -> WireResult<PrepareMeta> {
+        Ok(PrepareMeta {
+            param_types: vec![],
+            result_columns: vec![ColumnMeta {
+                name: "n".into(),
+                ty: ColType::Int32,
+            }],
+        })
+    }
+    fn exec_prepared(&mut self, _name: &str, _params: &[SqlValue]) -> WireResult<Output> {
+        self.exec_calls += 1;
+        Ok(Output::Rows(RecordSet {
+            columns: vec![ColumnMeta {
+                name: "n".into(),
+                ty: ColType::Int32,
+            }],
+            rows: (1..=5).map(|n| vec![SqlValue::Int32(n)]).collect(),
+        }))
+    }
+    fn close_prepared(&mut self, _name: &str) {}
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        _name: &str,
+        _params: &[SqlValue],
+    ) -> WireResult<Option<dendro_ir::wire::CursorStart>> {
+        self.open_calls += 1;
+        self.active = Some(cursor.to_string());
+        self.next = 0;
+        Ok(Some(dendro_ir::wire::CursorStart::Rows {
+            columns: vec![ColumnMeta {
+                name: "n".into(),
+                ty: ColType::Int32,
+            }],
+        }))
+    }
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn dendro_ir::wire::OutputSink,
+    ) -> WireResult<dendro_ir::wire::CursorPage> {
+        self.fetch_calls += 1;
+        if self.active.as_deref() != Some(cursor) {
+            return Err(dendro_ir::wire::SqlError::new("26000", "no cursor"));
+        }
+        let mut emitted = 0usize;
+        while emitted < max_rows && self.next < 5 {
+            sink.row(&[SqlValue::Int32((self.next + 1) as i32)])?;
+            self.next += 1;
+            emitted += 1;
+        }
+        if self.next >= 5 {
+            self.active = None;
+            Ok(dendro_ir::wire::CursorPage::Completed)
+        } else {
+            Ok(dendro_ir::wire::CursorPage::Suspended)
+        }
+    }
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        self.close_calls += 1;
+        if self.active.as_deref() == Some(cursor) {
+            self.active = None;
+        }
+        Ok(())
+    }
+}
+
+fn cursor_cmd(mock: &mut CursorMock, table: &mut PreparedTable, payload: &[u8]) -> Vec<Vec<u8>> {
+    let mut io = WireIo::new(Cursor::new(Vec::new()));
+    let cont = query::dispatch(&mut io, mock, payload, &MyConfig::default(), table)
+        .expect("dispatch");
+    assert!(cont);
+    io.flush().expect("flush");
+    let bytes = io.into_inner().into_inner();
+    let mut packets = Vec::new();
+    let mut pos = 0;
+    while pos < bytes.len() {
+        let len = bytes[pos] as usize
+            | ((bytes[pos + 1] as usize) << 8)
+            | ((bytes[pos + 2] as usize) << 16);
+        let end = pos + 4 + len;
+        packets.push(bytes[pos + 4..end].to_vec());
+        pos = end;
+    }
+    packets
+}
+
+#[test]
+fn stmt_fetch_streams_through_session_cursor_without_full_cache() {
+    let mut mock = CursorMock {
+        exec_calls: 0,
+        open_calls: 0,
+        fetch_calls: 0,
+        close_calls: 0,
+        active: None,
+        next: 0,
+    };
+    let mut table = PreparedTable::new();
+    let prep = cursor_cmd(&mut mock, &mut table, &prepare_payload("SELECT n"));
+    assert_eq!(prep[0][0], 0x00);
+    let stmt_id = u32::from_le_bytes(prep[0][1..5].try_into().unwrap());
+
+    let exec = cursor_cmd(&mut mock, &mut table, &execute_payload(stmt_id, CURSOR_TYPE_READ_ONLY));
+    assert_eq!(exec[0], vec![1], "column count packet");
+    let eof = exec.last().expect("eof");
+    let st = eof_status(eof);
+    assert_ne!(st & SERVER_STATUS_CURSOR_EXISTS, 0);
+    assert_eq!(mock.exec_calls, 0, "cursor streaming must not materialize via exec_prepared");
+    assert_eq!(mock.open_calls, 1);
+
+    let fetch1 = cursor_cmd(&mut mock, &mut table, &fetch_payload(stmt_id, 2));
+    assert_eq!(decode_int32_row(&fetch1[0], 1), vec![Some(1)]);
+    assert_eq!(decode_int32_row(&fetch1[1], 1), vec![Some(2)]);
+    let st1 = eof_status(&fetch1[2]);
+    assert_ne!(st1 & SERVER_STATUS_CURSOR_EXISTS, 0);
+    assert_eq!(st1 & SERVER_STATUS_LAST_ROW_SENT, 0);
+
+    let fetch2 = cursor_cmd(&mut mock, &mut table, &fetch_payload(stmt_id, 2));
+    assert_eq!(decode_int32_row(&fetch2[0], 1), vec![Some(3)]);
+    assert_eq!(decode_int32_row(&fetch2[1], 1), vec![Some(4)]);
+    assert_ne!(eof_status(&fetch2[2]) & SERVER_STATUS_CURSOR_EXISTS, 0);
+
+    let fetch3 = cursor_cmd(&mut mock, &mut table, &fetch_payload(stmt_id, 2));
+    assert_eq!(decode_int32_row(&fetch3[0], 1), vec![Some(5)]);
+    let st3 = eof_status(&fetch3[1]);
+    assert_ne!(st3 & SERVER_STATUS_LAST_ROW_SENT, 0);
+    assert_eq!(mock.fetch_calls, 3);
+
+    // Closing statement cleans up the protocol-side cursor handle.
+    let _ = cursor_cmd(&mut mock, &mut table, &close_payload(stmt_id));
+    assert_eq!(mock.close_calls, 1, "statement close releases the cursor handle");
+}

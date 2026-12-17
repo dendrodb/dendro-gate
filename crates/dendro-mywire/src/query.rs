@@ -30,7 +30,7 @@ use crate::prepared::{
     PreparedStmt, PreparedTable, CURSOR_TYPE_READ_ONLY,
 };
 use crate::MyConfig;
-use dendro_ir::wire::{to_text, OutputSink, WireResult, WireSession};
+use dendro_ir::wire::{to_text, CursorPage, CursorStart, OutputSink, WireResult, WireSession};
 use dendro_ir::wire::{ColType, ColumnMeta, Output};
 use dendro_ir::wire::SqlError;
 use std::io::{self, Read, Write};
@@ -106,6 +106,9 @@ pub fn dispatch<T: Read + Write>(
             // 无响应；未知 id 也静默（协议规定）
             if let Ok(id) = Reader::new(body).u32_le() {
                 if let Some(stmt) = stmts.remove(id) {
+                    if let Some(cur) = &stmt.session_cursor {
+                        let _ = sess.close_cursor(&cur.id);
+                    }
                     sess.close_prepared(&stmt.name);
                 }
             }
@@ -120,6 +123,9 @@ pub fn dispatch<T: Read + Write>(
         COM_RESET_CONNECTION => {
             // 会话重置：关闭全部预编译语句并交还引擎清空会话状态。
             for (_, stmt) in stmts.take_all() {
+                if let Some(cur) = &stmt.session_cursor {
+                    let _ = sess.close_cursor(&cur.id);
+                }
                 sess.close_prepared(&stmt.name);
             }
             sess.reset();
@@ -348,6 +354,33 @@ impl<T: Read + Write> OutputSink for MyBinarySink<'_, T> {
     }
 }
 
+/// Streaming sink for COM_STMT_FETCH pages backed by a session cursor.
+struct MyCursorSink<'a, T: Read + Write> {
+    io: &'a mut WireIo<T>,
+    columns: Vec<ColumnMeta>,
+    emitted: usize,
+}
+
+impl<T: Read + Write> OutputSink for MyCursorSink<'_, T> {
+    fn command(&mut self, _tag: &str, _affected: u64) -> WireResult<()> {
+        Ok(())
+    }
+    fn begin_rows(&mut self, _columns: &[ColumnMeta]) -> WireResult<()> {
+        Ok(())
+    }
+    fn row(&mut self, row: &[dendro_ir::wire::SqlValue]) -> WireResult<()> {
+        let encoded = encode_binary_row(&self.columns, row)
+            .map_err(|msg| dendro_ir::wire::SqlError::new("0A000", msg))?;
+        sink_io(self.io.write_packet(&encoded))?;
+        sink_io(self.io.flush())?;
+        self.emitted += 1;
+        Ok(())
+    }
+    fn end_rows(&mut self) -> WireResult<()> {
+        Ok(())
+    }
+}
+
 fn com_query<T: Read + Write>(
     io: &mut WireIo<T>,
     sess: &mut dyn WireSession,
@@ -494,28 +527,70 @@ fn stmt_execute<T: Read + Write>(
         }
     };
     let name = stmt.name.clone();
+    let previous_session_cursor = stmts
+        .get_mut(stmt_id)
+        .and_then(|s| s.session_cursor.take())
+        .map(|c| c.id);
+    if let Some(id) = previous_session_cursor {
+        let _ = sess.close_cursor(&id);
+    }
     if cursor_requested {
-        // Explicit server-side cursor: materialize the pageable row cache.
-        match sess.exec_prepared(&name, &params) {
-            Ok(Output::Command { tag, affected }) => {
+        let cursor_id = format!("__mysql_cursor_{stmt_id}");
+        match sess.open_prepared_cursor(&cursor_id, &name, &params) {
+            Ok(Some(CursorStart::Command { tag, affected })) => {
                 io.write_packet(&ok_packet(affected, 0, status(sess, false), Some(&tag)))?;
+                return Ok(());
             }
-            Ok(Output::Rows(rs)) => {
-                let rows = match encode_binary_rows(&rs) {
-                    Ok(rows) => rows,
-                    Err(msg) => {
-                        io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
-                        return Ok(());
-                    }
-                };
+            Ok(Some(CursorStart::Rows { columns })) => {
+                write_binary_metadata(io, sess, &columns, SERVER_STATUS_CURSOR_EXISTS)?;
                 if let Some(stmt) = stmts.get_mut(stmt_id) {
-                    stmt.open_cursor(rows);
+                    stmt.open_session_cursor(cursor_id, columns);
                 }
-                write_binary_metadata(io, sess, &rs.columns, SERVER_STATUS_CURSOR_EXISTS)?;
+                return Ok(());
             }
-            Err(e) => io.write_packet(&err_from(&e))?,
+            Ok(None) => {
+                // Fallback: session does not support pull cursors; materialize
+                // one pageable row cache in the protocol layer.
+                match sess.exec_prepared(&name, &params) {
+                    Ok(Output::Command { tag, affected }) => {
+                        io.write_packet(&ok_packet(
+                            affected,
+                            0,
+                            status(sess, false),
+                            Some(&tag),
+                        ))?;
+                    }
+                    Ok(Output::Rows(rs)) => {
+                        let rows = match encode_binary_rows(&rs) {
+                            Ok(rows) => rows,
+                            Err(msg) => {
+                                io.write_packet(&err_packet(
+                                    ER_NOT_SUPPORTED_YET,
+                                    "42000",
+                                    &msg,
+                                ))?;
+                                return Ok(());
+                            }
+                        };
+                        if let Some(stmt) = stmts.get_mut(stmt_id) {
+                            stmt.open_cursor(rows);
+                        }
+                        write_binary_metadata(
+                            io,
+                            sess,
+                            &rs.columns,
+                            SERVER_STATUS_CURSOR_EXISTS,
+                        )?;
+                    }
+                    Err(e) => io.write_packet(&err_from(&e))?,
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                io.write_packet(&err_from(&e))?;
+                return Ok(());
+            }
         }
-        return Ok(());
     }
 
     // Non-cursor path streams binary rows with backpressure.
@@ -568,6 +643,51 @@ fn stmt_fetch<T: Read + Write>(
         ))?;
         return Ok(());
     };
+    let session_cursor = stmts
+        .get(stmt_id)
+        .and_then(|stmt| stmt.session_cursor.clone());
+    if let Some(cur) = session_cursor {
+        if cur.complete {
+            let st = status(sess, false) | SERVER_STATUS_LAST_ROW_SENT;
+            io.write_packet(&eof_packet(st))?;
+            return Ok(());
+        }
+        let result = {
+            let mut sink = MyCursorSink {
+                io,
+                columns: cur.columns.clone(),
+                emitted: 0,
+            };
+            let r = sess.fetch_cursor(&cur.id, num_rows as usize, &mut sink);
+            (r, sink.emitted)
+        };
+        match result {
+            (Ok(CursorPage::Suspended), _) => {
+                let st = status(sess, false) | SERVER_STATUS_CURSOR_EXISTS;
+                io.write_packet(&eof_packet(st))?;
+            }
+            (Ok(CursorPage::Completed), _) => {
+                if let Some(stmt) = stmts.get_mut(stmt_id) {
+                    if let Some(c) = stmt.session_cursor.as_mut() {
+                        c.complete = true;
+                    }
+                }
+                let st = status(sess, false) | SERVER_STATUS_LAST_ROW_SENT;
+                io.write_packet(&eof_packet(st))?;
+            }
+            (Err(e), _) => {
+                let _ = sess.close_cursor(&cur.id);
+                if let Some(stmt) = stmts.get_mut(stmt_id) {
+                    stmt.session_cursor = None;
+                }
+                if e.state == "58030" && e.message.starts_with("sink:") {
+                    return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message));
+                }
+                io.write_packet(&err_from(&e))?;
+            }
+        }
+        return Ok(());
+    }
     let Some(stmt) = stmts.get_mut(stmt_id) else {
         return unknown_stmt(io, stmt_id, "mysqld_stmt_fetch");
     };
@@ -660,6 +780,9 @@ fn stmt_reset<T: Read + Write>(
     let Some(stmt) = stmts.get_mut(stmt_id) else {
         return unknown_stmt(io, stmt_id, "mysqld_stmt_reset");
     };
+    if let Some(cur) = stmt.session_cursor.take() {
+        let _ = sess.close_cursor(&cur.id);
+    }
     stmt.reset();
     io.write_packet(&ok_packet(0, 0, status(sess, false), None))
 }

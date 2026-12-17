@@ -42,7 +42,9 @@
     `exec_prepared_stream` 契约；PG/MySQL wire client/server 与 ProxySession
     逐行流式转发并传播背压；Simple Query / MySQL COM_QUERY / 非游标 prepared
     不再整表物化；`tests/streaming.rs` 验证增量到达与有界 prefetch 背压。
-  - 说明：显式 PG PortalSuspended 续传与 MySQL 服务端游标仍按协议缓存页。
+  - 2026-12-17 追加：IR 拉取式游标契约 `open_prepared_cursor/fetch_cursor/
+    close_cursor`；PG PortalSuspended 与 MySQL COM_STMT_FETCH 默认走 session
+    cursor 逐页流式（不缓存整页集），仅在 session 不支持游标时回退旧缓存路径。
 
 - [x] **SQ4 事务状态与 command tag 贯通（参考引擎）**
   - 完成：`MemorySession` 实现 I/T/E 状态（含 PG abort 态 25P02 直到 ROLLBACK）、
@@ -281,7 +283,8 @@
     Command + 游标位回 OK、重新 EXECUTE 重置游标、畸形包 1064、
     未知 id 1243），`prepared.rs` 内 2 个单元测试（分页/末尾、RESET 清游标）。
   - 已知缺口（**不宣称完整 MySQL 兼容**）：CURSOR_TYPE_FOR_UPDATE /
-    SCROLLABLE；游标行缓存整表物化在内存（引擎侧流式见 ARCH-TODO SA2）；
+    SCROLLABLE；2026-12-17 起默认走 IR session cursor 逐页流式，legacy 缓存仅作
+    不支持游标 session 的兼容回退；
     BLOB 变体（TINY/MEDIUM/LONG_BLOB）；DECIMAL/NEWDECIMAL；
     unsigned BIGINT 超 i64；引擎 `WireSession` 实现与驱动冒烟（SQ1）。
 

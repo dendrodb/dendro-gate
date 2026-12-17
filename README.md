@@ -17,7 +17,11 @@
   代理会话 `ProxySession`；
 - **流式/背压**：`dendro_ir::wire::OutputSink` 与 `WireSession::{exec_stream,
   exec_prepared_stream}` 按行推送结果；PG/MySQL wire 客户端与服务端、ProxySession
-  均按行转发并在下游阻塞时向上游传播背压（不再整表物化后再发送）；
+  均按行转发并在下游阻塞时向上游传播背压（不再整表物化后再发送）；PG
+  PortalSuspended / MySQL 服务端游标通过 IR 拉取式游标契约
+  `{open_prepared_cursor, fetch_cursor, close_cursor}` 逐页流式转发；
+- **PG 认证**：trust / cleartext / MD5 / SCRAM-SHA-256 / mTLS `cert`（CN/映射）/
+  SASL `OAUTHBEARER`（`OAuthValidator` 钩子）；TLS 支持单向与 mTLS 客户端证书；
 - **Proxy 模式**：`--pg-backend` / `--mysql-backend` 将对应监听代理到同方言上游
   数据库（使用会话连接池与上游认证），跨数据库类型的 SQL 改写/翻译暂不支持，
   proxy 会话对不匹配方言显式返回 `0A000`。部署与 Windows 说明见

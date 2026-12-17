@@ -12,6 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dendro_gateway::{start_with_shutdown, GatewayConfig};
+use dendro_pgwire::{PgAuthMethod, StaticOAuthValidator};
 use dendro_mywire::client::{MyClientConfig, MyClientTls};
 use dendro_pgwire::client::{PgClientConfig, PgClientTls};
 use dendro_session::PoolConfig;
@@ -34,6 +35,10 @@ OPTIONS:
     --password <PW>                  Set both PG and MySQL passwords
     --tls-cert <FILE>                PEM certificate chain (env DENDRO_GATE_TLS_CERT)
     --tls-key <FILE>                 PEM private key (env DENDRO_GATE_TLS_KEY)
+    --tls-client-ca <FILE>           PEM client CA roots; enables PG mTLS (env DENDRO_GATE_TLS_CLIENT_CA)
+    --pg-auth <MODE>                 PG auth: trust|password|md5|scram-sha-256|cert|oauth (default: auto)
+    --pg-oauth-token <TOKEN>         Static bearer token for --pg-auth oauth (env DENDRO_GATE_PG_OAUTH_TOKEN)
+    --pg-cert-user-map <CN=USER>     Cert CN -> DB user mapping (repeatable; env DENDRO_GATE_PG_CERT_USER_MAP)
     --max-connections <N>            Shared PG+MySQL connection limit, 0 = unlimited (default: 1000)
     --statement-timeout-ms <MS>      Default PG statement timeout, 0 = disabled (default: 0)
     --server-version <STRING>        MySQL handshake server version (default: 8.0.36-dendro)
@@ -85,6 +90,22 @@ fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Parsed, String>
     config.mysql_password = env_string("DENDRO_GATE_MYSQL_PASSWORD");
     config.tls_cert = env_string("DENDRO_GATE_TLS_CERT").map(PathBuf::from);
     config.tls_key = env_string("DENDRO_GATE_TLS_KEY").map(PathBuf::from);
+    config.tls_client_ca = env_string("DENDRO_GATE_TLS_CLIENT_CA").map(PathBuf::from);
+    if let Some(mode) = env_string("DENDRO_GATE_PG_AUTH") {
+        config.pg_auth = Some(parse_pg_auth(&mode)?);
+    }
+    if let Some(token) = env_string("DENDRO_GATE_PG_OAUTH_TOKEN") {
+        config.pg_oauth_validator = Some(Arc::new(StaticOAuthValidator::new(token)));
+    }
+    if let Some(maps) = env_string("DENDRO_GATE_PG_CERT_USER_MAP") {
+        for pair in maps.split(',') {
+            if let Some((cn, user)) = pair.split_once('=') {
+                config
+                    .pg_cert_user_map
+                    .insert(cn.trim().to_string(), user.trim().to_string());
+            }
+        }
+    }
     let mut help = false;
     let mut version = false;
     let mut pg_backend: Option<String> = env_string("DENDRO_GATE_PG_BACKEND");
@@ -149,6 +170,22 @@ fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Parsed, String>
             }
             "--tls-cert" => config.tls_cert = Some(PathBuf::from(take_value(flag)?)),
             "--tls-key" => config.tls_key = Some(PathBuf::from(take_value(flag)?)),
+            "--tls-client-ca" => config.tls_client_ca = Some(PathBuf::from(take_value(flag)?)),
+            "--pg-auth" => config.pg_auth = Some(parse_pg_auth(&take_value(flag)?)?),
+            "--pg-oauth-token" => {
+                config.pg_oauth_validator = Some(Arc::new(StaticOAuthValidator::new(
+                    take_value(flag)?,
+                )))
+            }
+            "--pg-cert-user-map" => {
+                let value = take_value(flag)?;
+                let (cn, user) = value
+                    .split_once('=')
+                    .ok_or_else(|| "invalid --pg-cert-user-map (expected CN=USER)".to_string())?;
+                config
+                    .pg_cert_user_map
+                    .insert(cn.trim().to_string(), user.trim().to_string());
+            }
             "--max-connections" => {
                 config.max_connections = take_value(flag)?
                     .parse()
@@ -224,6 +261,18 @@ fn parse_args<I: Iterator<Item = String>>(mut args: I) -> Result<Parsed, String>
         help,
         version,
     })
+}
+
+fn parse_pg_auth(raw: &str) -> Result<PgAuthMethod, String> {
+    match raw.to_ascii_lowercase().as_str() {
+        "trust" => Ok(PgAuthMethod::Trust),
+        "password" | "cleartext" => Ok(PgAuthMethod::Cleartext),
+        "md5" => Ok(PgAuthMethod::Md5),
+        "scram-sha-256" | "scram" => Ok(PgAuthMethod::ScramSha256),
+        "cert" => Ok(PgAuthMethod::Cert),
+        "oauth" | "oauthbearer" => Ok(PgAuthMethod::OAuth),
+        other => Err(format!("unknown --pg-auth mode: {other}")),
+    }
 }
 
 fn run() -> Result<(), String> {

@@ -14,6 +14,7 @@ use dendro_ir::wire::{ConnGuard, WireSession};
 
 use dendro_mywire::client::MyClientConfig;
 use dendro_pgwire::client::PgClientConfig;
+use dendro_pgwire::{OAuthValidator, PasswordStore, PgAuthMethod};
 use dendro_session::{
     BackendConfig, ConnectionPool, MemoryDatabase, PoolConfig,
 };
@@ -33,6 +34,16 @@ pub struct GatewayConfig {
     pub mysql_password: Option<String>,
     pub tls_cert: Option<PathBuf>,
     pub tls_key: Option<PathBuf>,
+    /// 客户端 CA（PEM）；与 tls_cert/tls_key 同用时启用 PG mTLS。
+    pub tls_client_ca: Option<PathBuf>,
+    /// PG 认证方式（None 时按 password/authenticator 推导）。
+    pub pg_auth: Option<PgAuthMethod>,
+    /// MD5 / SCRAM-SHA-256 口令存储（缺省使用 pg_password）。
+    pub pg_password_store: Option<Arc<dyn PasswordStore>>,
+    /// OAuth/OIDC 校验器（SASL OAUTHBEARER）。
+    pub pg_oauth_validator: Option<Arc<dyn OAuthValidator>>,
+    /// cert 认证 CN -> 数据库用户映射。
+    pub pg_cert_user_map: std::collections::HashMap<String, String>,
     /// Total PG + MySQL connection limit; `0` = unlimited.
     pub max_connections: usize,
     /// Default PG `statement_timeout` (0 = disabled).
@@ -62,6 +73,11 @@ impl std::fmt::Debug for GatewayConfig {
             .field("mysql_password", &self.mysql_password.as_ref().map(|_| "<redacted>"))
             .field("tls_cert", &self.tls_cert)
             .field("tls_key", &self.tls_key)
+            .field("tls_client_ca", &self.tls_client_ca)
+            .field("pg_auth", &self.pg_auth)
+            .field("pg_password_store", &self.pg_password_store.is_some())
+            .field("pg_oauth_validator", &self.pg_oauth_validator.is_some())
+            .field("pg_cert_user_map_len", &self.pg_cert_user_map.len())
             .field("max_connections", &self.max_connections)
             .field("statement_timeout", &self.statement_timeout)
             .field("server_version", &self.server_version)
@@ -84,6 +100,11 @@ impl Default for GatewayConfig {
             mysql_password: None,
             tls_cert: None,
             tls_key: None,
+            tls_client_ca: None,
+            pg_auth: None,
+            pg_password_store: None,
+            pg_oauth_validator: None,
+            pg_cert_user_map: std::collections::HashMap::new(),
             max_connections: 1000,
             statement_timeout: None,
             server_version: "8.0.36-dendro".to_string(),
@@ -123,12 +144,33 @@ impl GatewayConfig {
             ));
         }
         match (&self.tls_cert, &self.tls_key) {
-            (Some(_), None) | (None, Some(_)) => Err(io::Error::new(
+            (Some(_), None) | (None, Some(_)) => return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "--tls-cert and --tls-key must be supplied together",
             )),
-            _ => Ok(()),
+            _ => {}
         }
+        if self.tls_client_ca.is_some() && (self.tls_cert.is_none() || self.tls_key.is_none()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--tls-client-ca requires --tls-cert and --tls-key",
+            ));
+        }
+        if self.pg_auth == Some(PgAuthMethod::Cert)
+            && (self.tls_cert.is_none() || self.tls_key.is_none() || self.tls_client_ca.is_none())
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--pg-auth cert requires --tls-cert, --tls-key and --tls-client-ca",
+            ));
+        }
+        if self.pg_auth == Some(PgAuthMethod::OAuth) && self.pg_oauth_validator.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--pg-auth oauth requires a configured OAuth validator",
+            ));
+        }
+        Ok(())
     }
 
     fn bind(&self, port: u16) -> io::Result<TcpListener> {
@@ -225,9 +267,12 @@ fn start_with_factories(
         .transpose()?;
 
     let tls_pg = match (&config.tls_cert, &config.tls_key) {
-        (Some(cert), Some(key)) => Some(dendro_pgwire::tls::server_config_from_pem_files(
-            cert, key,
-        )?),
+        (Some(cert), Some(key)) => Some(match &config.tls_client_ca {
+            Some(client_ca) => dendro_pgwire::tls::server_config_from_pem_mtls_files(
+                cert, key, client_ca,
+            )?,
+            None => dendro_pgwire::tls::server_config_from_pem_files(cert, key)?,
+        }),
         _ => None,
     };
     let tls_my = match (&config.tls_cert, &config.tls_key) {
@@ -244,6 +289,10 @@ fn start_with_factories(
     let pg_cfg = dendro_pgwire::PgConfig {
         password: non_empty(config.pg_password.as_deref()),
         authenticator: config.pg_authenticator.clone(),
+        auth_method: config.pg_auth,
+        password_store: config.pg_password_store.clone(),
+        oauth_validator: config.pg_oauth_validator.clone(),
+        cert_user_map: config.pg_cert_user_map.clone(),
         conn_guard: guard.clone(),
         tls: tls_pg,
         statement_timeout: config.statement_timeout,

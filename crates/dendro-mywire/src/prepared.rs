@@ -62,6 +62,14 @@ struct StmtCursor {
     pos: usize,
 }
 
+/// Session-backed streaming cursor state for a prepared statement.
+#[derive(Debug, Clone)]
+pub struct SessionCursorState {
+    pub id: String,
+    pub columns: Vec<ColumnMeta>,
+    pub complete: bool,
+}
+
 /// 一条服务端预编译语句的协议侧状态。
 #[derive(Debug, Clone)]
 pub struct PreparedStmt {
@@ -79,9 +87,11 @@ pub struct PreparedStmt {
     /// 键不存在 → 值照常在 EXECUTE 包内。EXECUTE（成败均然）/ RESET / CLOSE
     /// 都会清空（MySQL `reset_stmt_parameters` 语义）。
     long_data: HashMap<u16, Vec<u8>>,
-    /// 打开的服务端游标（仅 CURSOR_TYPE_READ_ONLY 的 Rows 输出）；
+    /// 打开的服务端游标（legacy cached fallback path）；
     /// EXECUTE / RESET / CLOSE 清空。
     cursor: Option<StmtCursor>,
+    /// Session-backed streaming cursor (COM_STMT_FETCH pulls from WireSession).
+    pub session_cursor: Option<SessionCursorState>,
 }
 
 /// `COM_STMT_SEND_LONG_DATA` 追加失败原因。
@@ -100,6 +110,7 @@ impl PreparedStmt {
             bound_types: Vec::new(),
             long_data: HashMap::new(),
             cursor: None,
+            session_cursor: None,
         }
     }
 
@@ -129,6 +140,16 @@ impl PreparedStmt {
         self.bound_types.clear();
         self.long_data.clear();
         self.cursor = None;
+        self.session_cursor = None;
+    }
+
+    pub fn open_session_cursor(&mut self, id: String, columns: Vec<ColumnMeta>) {
+        self.cursor = None;
+        self.session_cursor = Some(SessionCursorState {
+            id,
+            columns,
+            complete: false,
+        });
     }
 
     /// 打开服务端游标：缓存本次 EXECUTE 已编码的全部 binary row 包。

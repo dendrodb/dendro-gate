@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dendro_ir::wire::{
-    days_from_civil, ColType, ColumnMeta, Output, OutputSink, PrepareMeta, RecordSet, SqlError,
-    SqlValue, WireResult, WireSession,
+    days_from_civil, ColType, ColumnMeta, CursorPage, CursorStart, Output, OutputSink,
+    PrepareMeta, RecordSet, SqlError, SqlValue, WireResult, WireSession,
 };
 
 use rsa::pkcs1::DecodeRsaPublicKey;
@@ -130,6 +130,15 @@ pub struct MyClient {
     status_flags: u16,
     legacy_bitmap: bool,
     prepared: HashMap<String, PreparedInfo>,
+    cursor: Option<MyBackendCursor>,
+    poisoned: bool,
+}
+
+struct MyBackendCursor {
+    id: String,
+    columns: Vec<ColumnMeta>,
+    pending_row: Option<Vec<SqlValue>>,
+    done: bool,
 }
 
 struct PreparedInfo {
@@ -416,6 +425,8 @@ impl MyClient {
             status_flags,
             legacy_bitmap: greeting.version.contains("dendro"),
             prepared: HashMap::new(),
+            cursor: None,
+            poisoned: false,
         })
     }
 
@@ -451,6 +462,7 @@ impl MyClient {
 
     /// COM_QUERY: forwards SQL text unchanged and decodes text result sets.
     pub fn simple_query(&mut self, sql: &str) -> WireResult<Vec<Output>> {
+        self.ensure_ready()?;
         self.send_command(COM_QUERY, sql.as_bytes())?;
         let first = self
             .read_packet()?
@@ -551,6 +563,7 @@ impl MyClient {
         sql: &str,
         sink: &mut dyn OutputSink,
     ) -> WireResult<usize> {
+        self.ensure_ready()?;
         self.send_command(COM_QUERY, sql.as_bytes())?;
         let first = self
             .read_packet()?
@@ -631,6 +644,7 @@ impl MyClient {
         params: &[SqlValue],
         sink: &mut dyn OutputSink,
     ) -> WireResult<()> {
+        self.ensure_ready()?;
         let stmt_id = {
             let info = self.prepared.get(name).ok_or_else(|| {
                 SqlError::new(
@@ -706,6 +720,7 @@ impl MyClient {
         sql: &str,
         _hint: &[ColType],
     ) -> WireResult<PrepareMeta> {
+        self.ensure_ready()?;
         self.send_command(COM_STMT_PREPARE, sql.as_bytes())?;
         let pkt = self
             .read_packet()?
@@ -786,6 +801,7 @@ impl MyClient {
 
     /// COM_STMT_EXECUTE with binary parameters and binary result rows.
     pub fn execute_prepared(&mut self, name: &str, params: &[SqlValue]) -> WireResult<Output> {
+        self.ensure_ready()?;
         let stmt_id = {
             let info = self.prepared.get(name).ok_or_else(|| {
                 SqlError::new(
@@ -855,8 +871,241 @@ impl MyClient {
         }
     }
 
+    fn ensure_ready(&self) -> WireResult<()> {
+        if self.poisoned {
+            return Err(SqlError::io("backend connection is poisoned"));
+        }
+        if self.cursor.is_some() {
+            return Err(SqlError::not_supported(
+                "a backend cursor is already active on this connection",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Open a pausable cursor over a prepared statement; rows are decoded from
+    /// the binary result stream on demand.
+    pub fn open_prepared_cursor_impl(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        self.ensure_ready()?;
+        let stmt_id = self
+            .prepared
+            .get(name)
+            .map(|info| info.id)
+            .ok_or_else(|| {
+                SqlError::new(
+                    "26000",
+                    format!("prepared statement \"{name}\" does not exist"),
+                )
+            })?;
+        let body = encode_execute_payload(stmt_id, params);
+        self.send_command(COM_STMT_EXECUTE, &body)?;
+        let first = self
+            .read_packet()?
+            .ok_or_else(|| SqlError::io("upstream closed during COM_STMT_EXECUTE"))?;
+        match first.payload.first().copied() {
+            Some(ERR_HEADER) => Err(parse_err_packet(&first.payload)),
+            Some(0x00) if first.payload.len() >= 7 => {
+                let (affected, status, tag) = parse_ok(&first.payload)?;
+                self.update_status(status);
+                Ok(Some(CursorStart::Command { tag, affected }))
+            }
+            Some(0xFB) => Err(SqlError::not_supported(
+                "LOAD DATA LOCAL INFILE is not supported by the gateway client",
+            )),
+            Some(_) => {
+                let mut r = Reader::new(&first.payload);
+                let col_count = r
+                    .lenenc_int()
+                    .map_err(|_| proto_err("invalid binary result set column count"))?
+                    as usize;
+                let columns = self.read_column_defs(col_count)?;
+                let eof = self
+                    .read_packet()?
+                    .ok_or_else(|| SqlError::io("upstream closed after result metadata"))?;
+                if eof.payload.first() == Some(&ERR_HEADER) {
+                    return Err(parse_err_packet(&eof.payload));
+                }
+                if !is_eof(&eof.payload) && !is_ok(&eof.payload) {
+                    return Err(proto_err("expected EOF after binary result metadata"));
+                }
+                if is_eof(&eof.payload) {
+                    self.update_status(parse_eof_status(&eof.payload));
+                } else if is_ok(&eof.payload) {
+                    let (_, status, _) = parse_ok(&eof.payload)?;
+                    self.update_status(status);
+                }
+                self.cursor = Some(MyBackendCursor {
+                    id: cursor.to_string(),
+                    columns: columns.clone(),
+                    pending_row: None,
+                    done: false,
+                });
+                Ok(Some(CursorStart::Rows { columns }))
+            }
+            None => Err(SqlError::io("upstream closed with empty execute packet")),
+        }
+    }
+
+    /// Pull up to `max_rows` binary rows from the active backend cursor.
+    pub fn fetch_cursor_impl(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        if self.poisoned {
+            return Err(SqlError::io("backend connection is poisoned"));
+        }
+        let Some(mut cur) = self.cursor.take() else {
+            return Err(SqlError::new("26000", "cursor does not exist"));
+        };
+        if cur.id != cursor || cur.done {
+            self.cursor = Some(cur);
+            return Err(SqlError::new("26000", "cursor does not exist"));
+        }
+        let limit = max_rows;
+        let mut emitted = 0usize;
+        loop {
+            if let Some(row) = cur.pending_row.take() {
+                if emitted < limit {
+                    if let Err(err) = sink.row(&row) {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                    emitted += 1;
+                } else {
+                    cur.pending_row = Some(row);
+                    self.cursor = Some(cur);
+                    return Ok(CursorPage::Suspended);
+                }
+            }
+            if emitted >= limit {
+                let pkt = match self.read_packet() {
+                    Ok(Some(pkt)) => pkt,
+                    Ok(None) => {
+                        self.poisoned = true;
+                        return Err(SqlError::io("upstream closed during cursor fetch"));
+                    }
+                    Err(err) => {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                };
+                if pkt.payload.first() == Some(&ERR_HEADER) {
+                    return Err(parse_err_packet(&pkt.payload));
+                }
+                if is_eof(&pkt.payload) {
+                    self.update_status(parse_eof_status(&pkt.payload));
+                    return Ok(CursorPage::Completed);
+                }
+                if is_ok(&pkt.payload) && pkt.payload.len() >= 7 {
+                    let (_, status, _) = parse_ok(&pkt.payload)?;
+                    self.update_status(status);
+                    return Ok(CursorPage::Completed);
+                }
+                let row = match decode_binary_row(&cur.columns, &pkt.payload, self.legacy_bitmap) {
+                    Ok(row) => row,
+                    Err(err) => {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                };
+                cur.pending_row = Some(row);
+                self.cursor = Some(cur);
+                return Ok(CursorPage::Suspended);
+            }
+            let pkt = match self.read_packet() {
+                Ok(Some(pkt)) => pkt,
+                Ok(None) => {
+                    self.poisoned = true;
+                    return Err(SqlError::io("upstream closed during cursor fetch"));
+                }
+                Err(err) => {
+                    self.poisoned = true;
+                    return Err(err);
+                }
+            };
+            if pkt.payload.first() == Some(&ERR_HEADER) {
+                return Err(parse_err_packet(&pkt.payload));
+            }
+            if is_eof(&pkt.payload) {
+                self.update_status(parse_eof_status(&pkt.payload));
+                return Ok(CursorPage::Completed);
+            }
+            if is_ok(&pkt.payload) && pkt.payload.len() >= 7 {
+                let (_, status, _) = parse_ok(&pkt.payload)?;
+                self.update_status(status);
+                return Ok(CursorPage::Completed);
+            }
+            let row = match decode_binary_row(&cur.columns, &pkt.payload, self.legacy_bitmap) {
+                Ok(row) => row,
+                Err(err) => {
+                    self.poisoned = true;
+                    return Err(err);
+                }
+            };
+            if let Err(err) = sink.row(&row) {
+                self.poisoned = true;
+                return Err(err);
+            }
+            emitted += 1;
+        }
+    }
+
+    /// Close the active cursor, draining remaining packets so the connection
+    /// stays protocol-synchronised.
+    pub fn close_cursor_impl(&mut self, cursor: &str) -> WireResult<()> {
+        if self.poisoned {
+            return Err(SqlError::io("backend connection is poisoned"));
+        }
+        let Some(cur) = self.cursor.take() else {
+            return Ok(());
+        };
+        if cur.id != cursor {
+            self.cursor = Some(cur);
+            return Ok(());
+        }
+        if !cur.done {
+            loop {
+                match self.read_packet() {
+                    Ok(Some(pkt)) => {
+                        if pkt.payload.first() == Some(&ERR_HEADER) {
+                            break;
+                        }
+                        if is_eof(&pkt.payload) {
+                            self.update_status(parse_eof_status(&pkt.payload));
+                            break;
+                        }
+                        if is_ok(&pkt.payload) && pkt.payload.len() >= 7 {
+                            let (_, status, _) = parse_ok(&pkt.payload)?;
+                            self.update_status(status);
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        self.poisoned = true;
+                        return Err(SqlError::io("upstream closed during cursor close"));
+                    }
+                    Err(err) => {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// COM_STMT_CLOSE (no response expected).
     pub fn close_statement(&mut self, name: &str) {
+        if self.poisoned || self.cursor.is_some() {
+            return;
+        }
         if let Some(info) = self.prepared.remove(name) {
             let _ = self.send_command(COM_STMT_CLOSE, &info.id.to_le_bytes());
         }
@@ -864,6 +1113,13 @@ impl MyClient {
 
     /// COM_RESET_CONNECTION.
     pub fn reset_connection(&mut self) -> WireResult<()> {
+        if self.poisoned || self.cursor.is_some() {
+            self.poisoned = true;
+            return Err(SqlError::new(
+                "08006",
+                "backend connection has an active cursor or is poisoned",
+            ));
+        }
         self.prepared.clear();
         self.send_command(COM_RESET_CONNECTION, &[])?;
         let pkt = self
@@ -914,6 +1170,28 @@ impl WireSession for MyClient {
         sink: &mut dyn OutputSink,
     ) -> WireResult<()> {
         self.execute_prepared_stream(name, params, sink)
+    }
+
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        self.open_prepared_cursor_impl(cursor, name, params)
+    }
+
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        self.fetch_cursor_impl(cursor, max_rows, sink)
+    }
+
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        self.close_cursor_impl(cursor)
     }
 
     fn close_prepared(&mut self, name: &str) {

@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dendro_ir::wire::{
-    ColType, ColumnMeta, Output, OutputSink, PrepareMeta, RecordSet, SqlError, SqlValue,
-    WireResult, WireSession,
+    ColType, ColumnMeta, CursorPage, CursorStart, Output, OutputSink, PrepareMeta, RecordSet,
+    SqlError, SqlValue, WireResult, WireSession,
 };
 
 use crate::codec::{PgStream, RowField};
@@ -44,6 +44,8 @@ pub struct PgClientConfig {
     pub addr: String,
     pub user: String,
     pub password: Option<String>,
+    /// OAuth/OIDC bearer token for SASL OAUTHBEARER upstream auth.
+    pub oauth_token: Option<String>,
     pub database: Option<String>,
     pub tls: Option<PgClientTls>,
     pub connect_timeout: Option<Duration>,
@@ -56,6 +58,7 @@ impl PgClientConfig {
             addr: addr.into(),
             user: user.into(),
             password: None,
+            oauth_token: None,
             database: None,
             tls: None,
             connect_timeout: Some(Duration::from_secs(10)),
@@ -65,6 +68,11 @@ impl PgClientConfig {
 
     pub fn with_password(mut self, password: impl Into<String>) -> Self {
         self.password = Some(password.into());
+        self
+    }
+
+    pub fn with_oauth_token(mut self, token: impl Into<String>) -> Self {
+        self.oauth_token = Some(token.into());
         self
     }
 
@@ -112,6 +120,16 @@ pub struct PgClient {
     backend_key: BackendKey,
     txn_status: u8,
     prepared: HashMap<String, PrepareMeta>,
+    cursor: Option<PgBackendCursor>,
+    poisoned: bool,
+}
+
+struct PgBackendCursor {
+    id: String,
+    columns: Vec<ColumnMeta>,
+    formats: Vec<i16>,
+    pending_row: Option<Vec<SqlValue>>,
+    done: bool,
 }
 
 impl PgClient {
@@ -184,6 +202,8 @@ impl PgClient {
             backend_key: BackendKey { pid: 0, secret: 0 },
             txn_status: b'I',
             prepared: HashMap::new(),
+            cursor: None,
+            poisoned: false,
         };
         client.handshake()?;
         Ok(client)
@@ -243,27 +263,47 @@ impl PgClient {
                         self.send_frontend(b'p', &body)?;
                     }
                     AuthMessage::Sasl(mechs) => {
-                        if !mechs.iter().any(|m| m == "SCRAM-SHA-256") {
+                        if mechs.iter().any(|m| m == "SCRAM-SHA-256") {
+                            let pw = self.config.password.clone().ok_or_else(|| {
+                                SqlError::new("28P01", "upstream requested SCRAM but none password configured")
+                            })?;
+                            let st = ScramState::start(pw)?;
+                            let mut body = Vec::new();
+                            body.extend_from_slice(b"SCRAM-SHA-256\0");
+                            let first = st.client_first_message.as_bytes();
+                            body.extend_from_slice(&(first.len() as i32).to_be_bytes());
+                            body.extend_from_slice(first);
+                            self.send_frontend(b'p', &body)?;
+                            scram = Some(st);
+                        } else if mechs.iter().any(|m| m == "OAUTHBEARER") {
+                            let token = self.config.oauth_token.clone().ok_or_else(|| {
+                                SqlError::new("28P01", "upstream requested OAuth but no token configured")
+                            })?;
+                            let initial = format!("n,,\x01auth=Bearer {token}\x01\x01");
+                            let mut body = Vec::new();
+                            body.extend_from_slice(b"OAUTHBEARER\0");
+                            body.extend_from_slice(&(initial.len() as i32).to_be_bytes());
+                            body.extend_from_slice(initial.as_bytes());
+                            self.send_frontend(b'p', &body)?;
+                        } else {
                             return Err(SqlError::not_supported(format!(
                                 "unsupported SASL mechanisms: {mechs:?}"
                             )));
                         }
-                        let pw = self.config.password.clone().ok_or_else(|| {
-                            SqlError::new("28P01", "upstream requested SCRAM but none password configured")
-                        })?;
-                        let st = ScramState::start(pw)?;
-                        let mut body = Vec::new();
-                        body.extend_from_slice(b"SCRAM-SHA-256\0");
-                        let first = st.client_first_message.as_bytes();
-                        body.extend_from_slice(&(first.len() as i32).to_be_bytes());
-                        body.extend_from_slice(first);
-                        self.send_frontend(b'p', &body)?;
-                        scram = Some(st);
                     }
                     AuthMessage::SaslContinue(data) => {
-                        let mut st = scram.take().ok_or_else(|| {
-                            SqlError::new("08P01", "unexpected SASLContinue without SCRAM state")
-                        })?;
+                        let Some(mut st) = scram.take() else {
+                            // OAuth error challenge: acknowledge with kvsep if it
+                            // is the RFC 7628 JSON error challenge.
+                            if data.first() == Some(&0x01) {
+                                self.send_frontend(b'p', b"\x01")?;
+                                continue;
+                            }
+                            return Err(SqlError::new(
+                                "08P01",
+                                "unexpected SASLContinue without SCRAM state",
+                            ));
+                        };
                         let response = st.client_final(&data)?;
                         // SASLResponse is a PasswordMessage with raw SASL bytes (no NUL).
                         self.send_frontend(b'p', response.as_bytes())?;
@@ -325,6 +365,7 @@ impl PgClient {
 
     /// Simple Query protocol; forwards SQL text unchanged.
     pub fn simple_query(&mut self, sql: &str) -> WireResult<Vec<Output>> {
+        self.ensure_ready()?;
         let mut body = sql.as_bytes().to_vec();
         body.push(0);
         self.send_frontend(b'Q', &body)?;
@@ -404,6 +445,7 @@ impl PgClient {
         sql: &str,
         sink: &mut dyn OutputSink,
     ) -> WireResult<usize> {
+        self.ensure_ready()?;
         let mut body = sql.as_bytes().to_vec();
         body.push(0);
         self.send_frontend(b'Q', &body)?;
@@ -477,6 +519,7 @@ impl PgClient {
         params: &[SqlValue],
         sink: &mut dyn OutputSink,
     ) -> WireResult<()> {
+        self.ensure_ready()?;
         let meta = self.prepared.get(name).cloned().ok_or_else(|| {
             SqlError::new(
                 "26000",
@@ -565,6 +608,7 @@ impl PgClient {
         sql: &str,
         hint: &[ColType],
     ) -> WireResult<PrepareMeta> {
+        self.ensure_ready()?;
         let mut parse = Vec::new();
         push_cstr(&mut parse, name);
         push_cstr(&mut parse, sql);
@@ -620,6 +664,7 @@ impl PgClient {
 
     /// Extended protocol Bind + Execute + Sync using text parameter/result formats.
     pub fn execute_prepared(&mut self, name: &str, params: &[SqlValue]) -> WireResult<Output> {
+        self.ensure_ready()?;
         let meta = self.prepared.get(name).cloned().ok_or_else(|| {
             SqlError::new(
                 "26000",
@@ -694,8 +739,307 @@ impl PgClient {
         }
     }
 
+    fn ensure_ready(&self) -> WireResult<()> {
+        if self.poisoned {
+            return Err(SqlError::io("backend connection is poisoned"));
+        }
+        if self.cursor.is_some() {
+            return Err(SqlError::not_supported(
+                "a backend cursor is already active on this connection",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Open a pausable streaming cursor over a prepared statement. Rows are
+    /// read from the upstream wire stream page by page on [`Self::fetch_cursor_impl`].
+    pub fn open_prepared_cursor_impl(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        self.ensure_ready()?;
+        let meta = self.prepared.get(name).cloned().ok_or_else(|| {
+            SqlError::new(
+                "26000",
+                format!("prepared statement \"{name}\" does not exist"),
+            )
+        })?;
+        let mut bind = Vec::new();
+        push_cstr(&mut bind, "");
+        push_cstr(&mut bind, name);
+        bind.extend_from_slice(&0i16.to_be_bytes());
+        bind.extend_from_slice(&(params.len() as i16).to_be_bytes());
+        for value in params {
+            if value.is_null() {
+                bind.extend_from_slice(&(-1i32).to_be_bytes());
+            } else {
+                let text = value_to_pg_text(value);
+                bind.extend_from_slice(&(text.len() as i32).to_be_bytes());
+                bind.extend_from_slice(&text);
+            }
+        }
+        bind.extend_from_slice(&0i16.to_be_bytes());
+        let mut execute = Vec::new();
+        push_cstr(&mut execute, "");
+        execute.extend_from_slice(&0i32.to_be_bytes());
+        self.send_messages(&[(b'B', bind), (b'E', execute), (b'S', Vec::new())])?;
+
+        if meta.result_columns.is_empty() {
+            let mut tag = String::new();
+            let mut pending_error: Option<SqlError> = None;
+            loop {
+                let msg = self
+                    .read_backend()?
+                    .ok_or_else(|| SqlError::io("upstream closed during command cursor"))?;
+                match msg {
+                    BackendMessage::CommandComplete(t) => tag = t,
+                    BackendMessage::ErrorResponse(err) => {
+                        if pending_error.is_none() {
+                            pending_error = Some(err);
+                        }
+                    }
+                    BackendMessage::ReadyForQuery(status) => {
+                        self.txn_status = status;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(err) = pending_error {
+                return Err(err);
+            }
+            return Ok(Some(CursorStart::Command {
+                affected: parse_affected(&tag),
+                tag,
+            }));
+        }
+
+        let mut pending_error: Option<SqlError> = None;
+        loop {
+            let msg = self
+                .read_backend()?
+                .ok_or_else(|| SqlError::io("upstream closed while opening cursor"))?;
+            match msg {
+                BackendMessage::BindComplete => {
+                    let columns = meta.result_columns.clone();
+                    let formats = vec![0i16; columns.len()];
+                    self.cursor = Some(PgBackendCursor {
+                        id: cursor.to_string(),
+                        columns: columns.clone(),
+                        formats,
+                        pending_row: None,
+                        done: false,
+                    });
+                    return Ok(Some(CursorStart::Rows { columns }));
+                }
+                BackendMessage::ErrorResponse(err) => {
+                    if pending_error.is_none() {
+                        pending_error = Some(err);
+                    }
+                }
+                BackendMessage::ReadyForQuery(status) => {
+                    self.txn_status = status;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if let Some(err) = pending_error {
+            Err(err)
+        } else {
+            Err(SqlError::new(
+                "08P01",
+                "upstream ended before BindComplete",
+            ))
+        }
+    }
+
+    fn ignore_until_ready(&mut self) -> WireResult<()> {
+        loop {
+            match self.read_backend()? {
+                Some(BackendMessage::ReadyForQuery(status)) => {
+                    self.txn_status = status;
+                    return Ok(());
+                }
+                Some(_) => {}
+                None => return Err(SqlError::io("upstream closed before ReadyForQuery")),
+            }
+        }
+    }
+
+    fn finish_cursor_stream(&mut self) -> WireResult<()> {
+        loop {
+            match self.read_backend()? {
+                Some(BackendMessage::ReadyForQuery(status)) => {
+                    self.txn_status = status;
+                    return Ok(());
+                }
+                Some(BackendMessage::ErrorResponse(err)) => {
+                    let _ = self.ignore_until_ready();
+                    return Err(err);
+                }
+                Some(_) => {}
+                None => return Err(SqlError::io("upstream closed before ReadyForQuery")),
+            }
+        }
+    }
+
+    /// Pull up to `max_rows` rows from the active backend cursor.
+    pub fn fetch_cursor_impl(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        if self.poisoned {
+            return Err(SqlError::io("backend connection is poisoned"));
+        }
+        let Some(mut cur) = self.cursor.take() else {
+            return Err(SqlError::new("26000", "cursor does not exist"));
+        };
+        if cur.id != cursor || cur.done {
+            self.cursor = Some(cur);
+            return Err(SqlError::new("26000", "cursor does not exist"));
+        }
+        let limit = max_rows;
+        let mut emitted = 0usize;
+        loop {
+            if let Some(row) = cur.pending_row.take() {
+                if emitted < limit {
+                    if let Err(err) = sink.row(&row) {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                    emitted += 1;
+                } else {
+                    cur.pending_row = Some(row);
+                    self.cursor = Some(cur);
+                    return Ok(CursorPage::Suspended);
+                }
+            }
+            if emitted >= limit {
+                let msg = match self.read_backend() {
+                    Ok(Some(msg)) => msg,
+                    Ok(None) => {
+                        self.poisoned = true;
+                        return Err(SqlError::io("upstream closed during cursor fetch"));
+                    }
+                    Err(err) => {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                };
+                match msg {
+                    BackendMessage::DataRow(cells) => {
+                        let row = match decode_data_row(&cur.columns, &cur.formats, &cells) {
+                            Ok(row) => row,
+                            Err(err) => {
+                                self.poisoned = true;
+                                return Err(err);
+                            }
+                        };
+                        cur.pending_row = Some(row);
+                        self.cursor = Some(cur);
+                        return Ok(CursorPage::Suspended);
+                    }
+                    BackendMessage::CommandComplete(_) | BackendMessage::EmptyQueryResponse => {
+                        self.finish_cursor_stream()?;
+                        return Ok(CursorPage::Completed);
+                    }
+                    BackendMessage::ErrorResponse(err) => {
+                        let _ = self.ignore_until_ready();
+                        return Err(err);
+                    }
+                    BackendMessage::ReadyForQuery(status) => {
+                        self.txn_status = status;
+                        return Ok(CursorPage::Completed);
+                    }
+                    _ => continue,
+                }
+            }
+            let msg = match self.read_backend() {
+                Ok(Some(msg)) => msg,
+                Ok(None) => {
+                    self.poisoned = true;
+                    return Err(SqlError::io("upstream closed during cursor fetch"));
+                }
+                Err(err) => {
+                    self.poisoned = true;
+                    return Err(err);
+                }
+            };
+            match msg {
+                BackendMessage::DataRow(cells) => {
+                    let row = match decode_data_row(&cur.columns, &cur.formats, &cells) {
+                        Ok(row) => row,
+                        Err(err) => {
+                            self.poisoned = true;
+                            return Err(err);
+                        }
+                    };
+                    if let Err(err) = sink.row(&row) {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                    emitted += 1;
+                }
+                BackendMessage::CommandComplete(_) | BackendMessage::EmptyQueryResponse => {
+                    self.finish_cursor_stream()?;
+                    return Ok(CursorPage::Completed);
+                }
+                BackendMessage::ErrorResponse(err) => {
+                    let _ = self.ignore_until_ready();
+                    return Err(err);
+                }
+                BackendMessage::ReadyForQuery(status) => {
+                    self.txn_status = status;
+                    return Ok(CursorPage::Completed);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Close the active cursor, draining the backend stream so the connection
+    /// remains protocol-synchronised for reuse.
+    pub fn close_cursor_impl(&mut self, cursor: &str) -> WireResult<()> {
+        if self.poisoned {
+            return Err(SqlError::io("backend connection is poisoned"));
+        }
+        let Some(cur) = self.cursor.take() else {
+            return Ok(());
+        };
+        if cur.id != cursor {
+            self.cursor = Some(cur);
+            return Ok(());
+        }
+        if !cur.done {
+            loop {
+                match self.read_backend() {
+                    Ok(Some(BackendMessage::ReadyForQuery(status))) => {
+                        self.txn_status = status;
+                        break;
+                    }
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        self.poisoned = true;
+                        return Err(SqlError::io("upstream closed during cursor close"));
+                    }
+                    Err(err) => {
+                        self.poisoned = true;
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Extended protocol Close(statement) + Sync.
     pub fn close_statement(&mut self, name: &str) -> WireResult<()> {
+        self.ensure_ready()?;
         let mut body = vec![b'S'];
         push_cstr(&mut body, name);
         self.send_messages(&[(b'C', body), (b'S', Vec::new())])?;
@@ -718,6 +1062,13 @@ impl PgClient {
 
     /// Reset upstream session state (used when a pooled connection is returned).
     pub fn reset_backend(&mut self) -> WireResult<()> {
+        if self.poisoned || self.cursor.is_some() {
+            self.poisoned = true;
+            return Err(SqlError::new(
+                "08006",
+                "backend connection has an active cursor or is poisoned",
+            ));
+        }
         self.prepared.clear();
         for sql in ["ROLLBACK", "DISCARD ALL"] {
             match self.simple_query(sql) {
@@ -762,6 +1113,28 @@ impl WireSession for PgClient {
         sink: &mut dyn OutputSink,
     ) -> WireResult<()> {
         self.execute_prepared_stream(name, params, sink)
+    }
+
+    fn open_prepared_cursor(
+        &mut self,
+        cursor: &str,
+        name: &str,
+        params: &[SqlValue],
+    ) -> WireResult<Option<CursorStart>> {
+        self.open_prepared_cursor_impl(cursor, name, params)
+    }
+
+    fn fetch_cursor(
+        &mut self,
+        cursor: &str,
+        max_rows: usize,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<CursorPage> {
+        self.fetch_cursor_impl(cursor, max_rows, sink)
+    }
+
+    fn close_cursor(&mut self, cursor: &str) -> WireResult<()> {
+        self.close_cursor_impl(cursor)
     }
 
     fn close_prepared(&mut self, name: &str) {
@@ -1241,19 +1614,28 @@ impl ScramState {
     }
 }
 
-fn sha256(data: &[u8]) -> [u8; 32] {
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
     let digest = ring::digest::digest(&ring::digest::SHA256, data);
     let mut out = [0u8; 32];
     out.copy_from_slice(digest.as_ref());
     out
 }
 
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+pub(crate) fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
     let tag = ring::hmac::sign(&key, data);
     let mut out = [0u8; 32];
     out.copy_from_slice(tag.as_ref());
     out
+}
+
+pub(crate) fn random_bytes(len: usize) -> WireResult<Vec<u8>> {
+    use ring::rand::SecureRandom;
+    let rng = ring::rand::SystemRandom::new();
+    let mut out = vec![0u8; len];
+    rng.fill(&mut out)
+        .map_err(|_| SqlError::internal("OS random source unavailable"))?;
+    Ok(out)
 }
 
 fn random_nonce() -> String {
@@ -1278,7 +1660,7 @@ fn random_nonce() -> String {
 
 const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
-fn b64_encode(data: &[u8]) -> String {
+pub(crate) fn b64_encode(data: &[u8]) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < data.len() {
@@ -1302,7 +1684,7 @@ fn b64_encode(data: &[u8]) -> String {
     out
 }
 
-fn b64_decode(input: &str) -> WireResult<Vec<u8>> {
+pub(crate) fn b64_decode(input: &str) -> WireResult<Vec<u8>> {
     let bytes: Vec<u8> = input
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
@@ -1338,12 +1720,12 @@ fn b64_decode(input: &str) -> WireResult<Vec<u8>> {
 }
 
 /// Minimal MD5 (RFC 1321) used only for PostgreSQL `md5` authentication.
-fn md5_hex(data: &[u8]) -> String {
+pub(crate) fn md5_hex(data: &[u8]) -> String {
     let digest = md5(data);
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn md5(data: &[u8]) -> [u8; 16] {
+pub(crate) fn md5(data: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20,
         5, 9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6,
