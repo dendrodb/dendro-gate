@@ -1,19 +1,20 @@
 # Deployable gateway (PG / MySQL)
 
-> 状态：2026-12-17。`dendro-gateway` workspace 现在包含可执行网关
-> `dendro-gateway`（package `dendro-gateway`）。wire-only 契约已上移至
-> `dendro-ir::wire`（与 `spec/wire.allium` 同仓）；SQL 解析/归一化在
-> `dendro-parse::statement`；参考执行运行时在独立 crate `dendro-session`
-> （in-memory，可替换）。本仓为 virtual workspace，不再维护独立 `dendro-sql` crate。
+> 状态：2026-12-17。仓库根即可执行网关 package `dendro-gateway`
+> （lib `dendro_gateway` + bin `dendro-gateway`），同时作为 workspace 根管理
+> `crates/dendro-pgwire`、`crates/dendro-mywire`、`crates/dendro-session`。
+> wire-only 契约已上移至 `dendro-ir::wire`（与 `spec/wire.allium` 同仓）；
+> SQL 解析/归一化在 `dendro-parse::statement`；参考执行运行时在独立 crate
+> `dendro-session`（in-memory，可替换）。不再维护独立 `dendro-sql` crate。
 
 ## 组件
 
 ```
 dendro-ir::wire             wire types / WireSession trait / ConnGuard / SqlError（IR 契约层）
-dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
 dendro-parse::statement     PG/MySQL/SQLite/DuckDB(含扩展) -> IR 对齐 Statement AST（纯前端）
-dendro-session              参考内存会话运行时（catalog/DDL/DML/查询/事务/预编译）
-dendro-gateway              服务装配（监听/TLS/认证/生命周期）+ dendro-gateway CLI
+dendro-gateway（仓库根）     服务装配（监听/TLS/认证/生命周期）+ dendro-gateway CLI
+crates/dendro-pgwire | -mywire  PG v3 / MySQL v10 协议（gateway 依赖；rustls 可选 TLS）
+crates/dendro-session       参考内存会话运行时（gateway 依赖；catalog/DDL/DML/查询/事务/预编译）
 ```
 
 `dendro-parse::statement::parse_statements(sql, Dialect::{Pg,Mysql,Sqlite,Duckdb})`

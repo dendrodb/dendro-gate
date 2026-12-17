@@ -1,16 +1,17 @@
-# dendro-gateway（PG / MySQL wire gateway workspace）
+# dendro-gateway（PG / MySQL wire gateway）
 
-> wire contract 已上移至 `dendro-ir::wire`（`spec/wire.allium`）；本仓为 virtual workspace，
-> 提供协议实现、参考会话运行时与可部署网关装配，不再维护独立 `dendro-sql` crate。
+> wire contract 已上移至 `dendro-ir::wire`（`spec/wire.allium`）；仓库根是
+> `dendro-gateway` product package（lib + CLI），同时作为 workspace 根管理
+> 协议/会话依赖，不再维护独立 `dendro-sql` crate。
 
 本仓只处理有 **wire 协议**的方言（PostgreSQL / MySQL，client/server）；wire 类型/`WireSession`/`SqlError`/`ConnGuard` 契约属于 IR 层 `dendro-ir::wire`：
 
+- 仓库根 `dendro-gateway`：可部署网关装配（`dendro-gateway` CLI、监听生命周期、
+  TLS/认证、服务组合与可注入 `SessionFactory`）；依赖协议 crates 与参考会话；
 - `crates/dendro-pgwire` / `crates/dendro-mywire`：pgwire / mywire 协议实现与驱动冒烟；
 - `crates/dendro-session`：参考内存会话运行时 `dendro-session`（catalog、DDL/DML/查询、
   事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA）；
-  命名为 `session` 而非过宽的 `engine` 或 `frontend`；
-- `crates/dendro-gateway`：可部署网关装配（`dendro-gateway` CLI、监听生命周期、TLS/认证、
-  服务组合与可注入 `SessionFactory`）。部署与 Windows 说明见
+  命名为 `session` 而非过宽的 `engine` 或 `frontend`。部署与 Windows 说明见
   [docs/GATEWAY.md](docs/GATEWAY.md)。
 
 ```sh

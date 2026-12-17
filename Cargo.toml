@@ -1,10 +1,33 @@
+[package]
+name = "dendro-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deployable PG/MySQL wire gateway assembly (listeners, TLS/auth, lifecycle, CLI)"
+publish = false
+
+[lib]
+name = "dendro_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dendro-gateway"
+path = "src/bin/dendro-gateway.rs"
+
+[dependencies]
+dendro-ir = { workspace = true }
+dendro-pgwire = { path = "crates/dendro-pgwire" }
+dendro-mywire = { path = "crates/dendro-mywire" }
+dendro-session = { path = "crates/dendro-session" }
+tracing = "0.1"
+ctrlc = "3.4"
+
 [workspace]
 resolver = "2"
 members = [
     "crates/dendro-pgwire",
     "crates/dendro-mywire",
     "crates/dendro-session",
-    "crates/dendro-gateway",
 ]
 
 [workspace.package]

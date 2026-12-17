@@ -1,6 +1,6 @@
 # TODO — dendro-gateway（PG/MySQL wire gateway）
 
-> 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`，本仓为 virtual workspace（不再有 `dendro-sql` crate）。
+> 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`，仓库根为 `dendro-gateway` package + workspace 根（不再有 `dendro-sql` crate）。
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）
 - 边界：`dendro-ir::wire` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = wire protocol；
@@ -18,7 +18,7 @@
     CLI/服务装配；解析/归一化在 `dendro-parse::statement`（四方言共用，表达式为
     `dendro-ir` SSA）；
     psql 手工冒烟覆盖 `CREATE TABLE`/多行 `INSERT ... RETURNING`/`SELECT`/
-    `UPDATE`/扩展协议 `\bind`/Ctrl-C 优雅退出；`crates/dendro-session/tests/session.rs` 与 `crates/dendro-gateway/tests/server.rs`
+    `UPDATE`/扩展协议 `\bind`/Ctrl-C 优雅退出；`crates/dendro-session/tests/session.rs` 与 `tests/server.rs`
     覆盖 7 组引擎/服务测试，wire 全量测试经回环 TCP 通过。
   - 边界：`dendro-session` 为 in-memory 参考会话运行时（无持久化/索引/优化器），复杂 SQL 显式 0A000；
     可经 `start_with_factory` 注入其它 `WireSession`。JDBC/Connector 驱动冒烟仍待补。

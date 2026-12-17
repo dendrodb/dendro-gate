@@ -1,6 +1,6 @@
 # ARCH-TODO — dendro-gateway
 
-> 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`（virtual workspace）。
+> 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`；仓库根为 `dendro-gateway` package，同时作为 workspace 根管理 `crates/` 依赖。
 
 - 基线：`main` @ `13fd549`（2026-12-11）
 - 一般问题见 [TODO.md](TODO.md)
@@ -121,7 +121,7 @@
 
 - [x] **SA12 — 可部署网关与 Windows 兼容**（2026-12-17）
   - `crates/dendro-session`：`MemoryDatabase`/`MemorySession` 参考会话运行时；
-    `crates/dendro-gateway`：`GatewayConfig`/`start_with_factory`/`start_with_shutdown` 服务装配、
+    `dendro-gateway`（仓库根 package）：`GatewayConfig`/`start_with_factory`/`start_with_shutdown` 服务装配、
     `dendro-gateway` CLI（参数/环境变量、TLS、认证、连接上限、语句超时、Ctrl-C）。
   - `serve_listener_with_shutdown`（PG/MySQL）：跨平台非阻塞 accept 轮询；
     wire 测试全部改用回环 TCP `socket_pair`，无 `UnixStream`/Unix-only 测试依赖；

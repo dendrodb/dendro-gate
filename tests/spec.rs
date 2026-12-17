@@ -2,7 +2,7 @@
 
 use std::process::Command;
 
-const SPEC: &str = "../../spec/gateway.allium";
+const SPEC: &str = "spec/gateway.allium";
 
 fn allium(command: &str) -> Option<String> {
     Command::new("allium")
