@@ -364,6 +364,10 @@ impl MemorySession {
                     rows: vec![vec![SqlValue::Utf8(value)]],
                 }))
             }
+            Stmt::Command(command) => Err(SqlError::not_supported(format!(
+                "statement family {} is parsed as a structured command but is not executable in the reference wire session",
+                command.kind
+            ))),
         }
     }
 
@@ -453,6 +457,11 @@ impl MemorySession {
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
+        if insert.by_name || insert.or_replace || insert.or_ignore || insert.on_conflict.is_some() {
+            return Err(SqlError::not_supported(
+                "INSERT BY NAME / OR REPLACE / OR IGNORE / ON CONFLICT is not executable in the reference wire session",
+            ));
+        }
         let dialect = self.dialect;
         let key = insert.table.to_ascii_lowercase();
         let (output, affected) = self.with_catalog(|catalog| {
@@ -612,6 +621,11 @@ impl MemorySession {
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
+        if !update.tuple_assignments.is_empty() || update.from.is_some() {
+            return Err(SqlError::not_supported(
+                "UPDATE tuple assignment / FROM is not executable in the reference wire session",
+            ));
+        }
         let key = update.table.to_ascii_lowercase();
         let (output, affected) = self.with_catalog(|catalog| {
             let table = catalog.get_mut(&key).ok_or_else(|| {
@@ -700,6 +714,11 @@ impl MemorySession {
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
+        if !delete.using.is_empty() {
+            return Err(SqlError::not_supported(
+                "DELETE USING is not executable in the reference wire session",
+            ));
+        }
         let key = delete.table.to_ascii_lowercase();
         let (output, affected) = self.with_catalog(|catalog| {
             let table = catalog.get_mut(&key).ok_or_else(|| {
@@ -1334,6 +1353,14 @@ fn eval_table_ref(
             on,
             ..
         } => {
+            if !matches!(
+                kind,
+                JoinKind::Inner | JoinKind::Left | JoinKind::Right | JoinKind::Full | JoinKind::Cross
+            ) {
+                return Err(SqlError::not_supported(format!(
+                    "join kind {kind:?} is not executable in the reference wire session"
+                )));
+            }
             let left_relation = eval_table_ref(module, left, catalog, params, cancel)?;
             let right_relation = eval_table_ref(module, right, catalog, params, cancel)?;
             let mut schema = left_relation.schema.clone();

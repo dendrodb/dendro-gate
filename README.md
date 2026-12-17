@@ -19,9 +19,12 @@ cargo build --release -p dendro-gateway --bin dendro-gate
 ```
 
 `dendro-parse::statement` 提供 PG/MySQL/SQLite/DuckDB（含 DuckDB 扩展：EXCLUDE/
-PIVOT/QUALIFY 等，及 CTE/子查询/集合运算/窗口）共用的 Statement AST，表达式与
-列类型落在 `dendro-ir` SSA；解析逻辑不在 gate 内，gateway 直接解释该 IR 表达式树
-并执行 wire 会话。
+PIVOT/QUALIFY 等，及 CTE/子查询/集合运算/窗口；DuckDB 非查询语句族映射为结构化
+`Stmt::Command` 信封，DML 扩展含 INSERT BY NAME/ON CONFLICT/RETURNING、UPDATE
+FROM/元组赋值、DELETE USING，表达式与内嵌查询均落入 IR）共用的 Statement AST，
+表达式与列类型落在 `dendro-ir` SSA；解析逻辑不在 gate 内，gateway 直接解释该 IR
+表达式树并执行 wire 会话。参考会话仅执行 PG/MySQL 核心子集，`Stmt::Command` 与
+参考会话未实现的扩展在执行期显式返回 `0A000`。
 
 SQL 文本解析、AST/trivia、lowering、统一 IR、IR→SQL 还原、全量 e2e 语料门禁、
 目标方言 oracle 与生成器回归全部在 **dendro-parse**（IR 定义在 **dendro-ir**）。

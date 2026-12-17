@@ -26,16 +26,20 @@ op；无自定义平行表达式树），并由 `dendro_ir::verify` 校验。SQL
 共用 SQLite 兼容前端；DuckDB 扩展由 PEG parse tree 补充（EXCLUDE/REPLACE/RENAME、
 PIVOT/UNPIVOT、QUALIFY、GROUP/ORDER BY ALL、FROM-first、DISTINCT ON、LIMIT
 PERCENT、TRY_CAST、INTERVAL/list/struct/map、CTE/子查询/集合运算/窗口等）。
-尚未覆盖的 DuckDB 专用 DDL/DML/utility 语句族显式 `0A000`；语法错误为 `42601`。
-SQLite 直连与 DuckDB 共用同一 SQLite 兼容前端，DuckDB 扩展由 DuckDB PEG
-parse tree 补充：`EXCLUDE/EXCEPT`、`REPLACE`、`RENAME`、`PIVOT`/`UNPIVOT`、
+DuckDB 非查询语句族（ATTACH/COPY/MERGE、CREATE MACRO/TYPE/SEQUENCE、ALTER、
+SHOW/DESCRIBE/EXPLAIN 等）映射为结构化 `Stmt::Command` 信封（有序
+Keyword/Identifier/Literal/Operator/Expression/Query 部件，不做 raw SQL 回放）；
+INSERT BY NAME/OR REPLACE/OR IGNORE/ON CONFLICT、UPDATE FROM/元组赋值、DELETE
+USING 与 NATURAL/SEMI/ANTI/ASOF/POSITIONAL 连接均有显式 AST 字段；语法错误为
+`42601`。SQLite 直连与 DuckDB 共用同一 SQLite 兼容前端，DuckDB 扩展由 DuckDB
+PEG parse tree 补充：`EXCLUDE/EXCEPT`、`REPLACE`、`RENAME`、`PIVOT`/`UNPIVOT`、
 `QUALIFY`、`GROUP BY ALL`/`ORDER BY ALL`、FROM-first、`DISTINCT ON`、
 `LIMIT … PERCENT`、`TRY_CAST`、`INTERVAL`/list/struct/map、窗口函数与命名窗口、
 CTE（含递归）、子查询（标量/EXISTS/IN/FROM 派生表）、集合运算
-（UNION/INTERSECT/EXCEPT，含 ALL/BY NAME）均映射到 Statement AST；尚未覆盖的
-DuckDB 专用 DDL/DML/utility 语句族显式返回 `0A000`。参考会话
-`dendro_session::MemorySession` 直接解释该 IR 表达式树；没有第三方 SQL parser
-依赖。
+（UNION/INTERSECT/EXCEPT，含 ALL/BY NAME）均映射到 Statement AST。参考会话
+`dendro_session::MemorySession` 直接解释该 IR 表达式树，仅执行 PG/MySQL 核心子集；
+`Stmt::Command`、非 wire 表引用及参考会话未实现的 DML 扩展在执行期显式返回
+`0A000`，不会静默降级。没有第三方 SQL parser 依赖。
 
 ## 构建与启动
 
