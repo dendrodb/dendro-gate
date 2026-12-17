@@ -383,6 +383,8 @@ dependencies = [
  "dendro-mywire",
  "dendro-parse",
  "dendro-pgwire",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -21,6 +21,7 @@ use dendro_ir::wire::{
     RecordSet, SqlValue, WireResult, WireSession,
 };
 use dendro_ir::wire::{SqlDialect, SqlError};
+use serde::{Deserialize, Serialize};
 
 pub mod auth;
 pub mod pool;
@@ -74,9 +75,15 @@ impl MemoryDatabase {
     }
 
     pub fn connect(&self) -> MemorySession {
+        self.connect_with_dialect(Dialect::Pg)
+    }
+
+    /// Connect a session using an explicit statement dialect (used by the
+    /// embedded entry: Sqlite / Duckdb as well as wire Pg / Mysql).
+    pub fn connect_with_dialect(&self, dialect: Dialect) -> MemorySession {
         MemorySession {
             catalog: self.catalog.clone(),
-            dialect: SqlDialect::Pg,
+            dialect,
             user: "dendro".to_string(),
             cancel: Arc::new(AtomicBool::new(false)),
             prepared: HashMap::new(),
@@ -95,6 +102,187 @@ impl MemoryDatabase {
     pub fn table_names(&self) -> Vec<String> {
         let guard = lock_catalog(&self.catalog);
         guard.values().map(|table| table.name.clone()).collect()
+    }
+}
+
+/// Serializable in-memory database snapshot (used by the embedded entry for
+/// file persistence and diagnostics).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub enum SnapshotType {
+    Bool,
+    Int32,
+    Int64,
+    Float64,
+    Utf8,
+    Bytes,
+    Date32,
+    TimestampMs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", content = "value")]
+pub enum SnapshotValue {
+    Null,
+    Bool(bool),
+    Int32(i32),
+    Int64(i64),
+    Float64(f64),
+    Utf8(String),
+    Bytes(Vec<u8>),
+    Date32(i32),
+    TimestampMs(i64),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ColumnSnapshot {
+    pub name: String,
+    pub ty: SnapshotType,
+    pub nullable: bool,
+    pub default: Option<SnapshotValue>,
+    pub auto_increment: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TableSnapshot {
+    pub name: String,
+    pub columns: Vec<ColumnSnapshot>,
+    pub rows: Vec<Vec<SnapshotValue>>,
+    pub primary_key: Vec<usize>,
+    pub unique_keys: Vec<Vec<usize>>,
+    pub next_auto: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct DatabaseSnapshot {
+    pub tables: Vec<TableSnapshot>,
+}
+
+fn snapshot_type(ty: ColType) -> SnapshotType {
+    match ty {
+        ColType::Bool => SnapshotType::Bool,
+        ColType::Int32 => SnapshotType::Int32,
+        ColType::Int64 => SnapshotType::Int64,
+        ColType::Float64 => SnapshotType::Float64,
+        ColType::Utf8 => SnapshotType::Utf8,
+        ColType::Bytes => SnapshotType::Bytes,
+        ColType::Date32 => SnapshotType::Date32,
+        ColType::TimestampMs => SnapshotType::TimestampMs,
+    }
+}
+
+fn col_type_from_snapshot(ty: &SnapshotType) -> ColType {
+    match ty {
+        SnapshotType::Bool => ColType::Bool,
+        SnapshotType::Int32 => ColType::Int32,
+        SnapshotType::Int64 => ColType::Int64,
+        SnapshotType::Float64 => ColType::Float64,
+        SnapshotType::Utf8 => ColType::Utf8,
+        SnapshotType::Bytes => ColType::Bytes,
+        SnapshotType::Date32 => ColType::Date32,
+        SnapshotType::TimestampMs => ColType::TimestampMs,
+    }
+}
+
+fn snapshot_value(value: &SqlValue) -> SnapshotValue {
+    match value {
+        SqlValue::Null => SnapshotValue::Null,
+        SqlValue::Bool(v) => SnapshotValue::Bool(*v),
+        SqlValue::Int32(v) => SnapshotValue::Int32(*v),
+        SqlValue::Int64(v) => SnapshotValue::Int64(*v),
+        SqlValue::Float64(v) => SnapshotValue::Float64(*v),
+        SqlValue::Utf8(v) => SnapshotValue::Utf8(v.clone()),
+        SqlValue::Bytes(v) => SnapshotValue::Bytes(v.clone()),
+        SqlValue::Date32(v) => SnapshotValue::Date32(*v),
+        SqlValue::TimestampMs(v) => SnapshotValue::TimestampMs(*v),
+    }
+}
+
+fn value_from_snapshot(value: &SnapshotValue) -> SqlValue {
+    match value {
+        SnapshotValue::Null => SqlValue::Null,
+        SnapshotValue::Bool(v) => SqlValue::Bool(*v),
+        SnapshotValue::Int32(v) => SqlValue::Int32(*v),
+        SnapshotValue::Int64(v) => SqlValue::Int64(*v),
+        SnapshotValue::Float64(v) => SqlValue::Float64(*v),
+        SnapshotValue::Utf8(v) => SqlValue::Utf8(v.clone()),
+        SnapshotValue::Bytes(v) => SqlValue::Bytes(v.clone()),
+        SnapshotValue::Date32(v) => SqlValue::Date32(*v),
+        SnapshotValue::TimestampMs(v) => SqlValue::TimestampMs(*v),
+    }
+}
+
+impl MemoryDatabase {
+    /// Capture a deep snapshot of tables/columns/rows/constraints.
+    pub fn snapshot(&self) -> DatabaseSnapshot {
+        let guard = lock_catalog(&self.catalog);
+        let tables = guard
+            .values()
+            .map(|table| TableSnapshot {
+                name: table.name.clone(),
+                columns: table
+                    .columns
+                    .iter()
+                    .map(|column| ColumnSnapshot {
+                        name: column.name.clone(),
+                        ty: snapshot_type(column.ty),
+                        nullable: column.nullable,
+                        default: column.default.as_ref().map(snapshot_value),
+                        auto_increment: column.auto_increment,
+                    })
+                    .collect(),
+                rows: table
+                    .rows
+                    .iter()
+                    .map(|row| row.iter().map(snapshot_value).collect())
+                    .collect(),
+                primary_key: table.primary_key.clone(),
+                unique_keys: table.unique_keys.clone(),
+                next_auto: table.next_auto,
+            })
+            .collect();
+        DatabaseSnapshot { tables }
+    }
+
+    /// Replace the catalog contents with a snapshot.
+    pub fn load_snapshot(&self, snapshot: &DatabaseSnapshot) -> WireResult<()> {
+        let mut new_catalog = Catalog::new();
+        for table_snapshot in &snapshot.tables {
+            let key = table_snapshot.name.to_ascii_lowercase();
+            if new_catalog.contains_key(&key) {
+                return Err(SqlError::internal(format!(
+                    "duplicate table in snapshot: {}",
+                    table_snapshot.name
+                )));
+            }
+            let columns: Vec<Column> = table_snapshot
+                .columns
+                .iter()
+                .map(|column| Column {
+                    name: column.name.clone(),
+                    ty: col_type_from_snapshot(&column.ty),
+                    nullable: column.nullable,
+                    default: column.default.as_ref().map(value_from_snapshot),
+                    auto_increment: column.auto_increment,
+                })
+                .collect();
+            let rows: Vec<Vec<SqlValue>> = table_snapshot
+                .rows
+                .iter()
+                .map(|row| row.iter().map(value_from_snapshot).collect())
+                .collect();
+            let table = Table {
+                name: table_snapshot.name.clone(),
+                columns,
+                rows: rows.clone(),
+                primary_key: table_snapshot.primary_key.clone(),
+                unique_keys: table_snapshot.unique_keys.clone(),
+                next_auto: table_snapshot.next_auto,
+            };
+            validate_table(&table, &rows)?;
+            new_catalog.insert(key, table);
+        }
+        *lock_catalog(&self.catalog) = new_catalog;
+        Ok(())
     }
 }
 
@@ -175,7 +363,7 @@ struct Prepared {
 /// One connection's wire session (`WireSession` implementation).
 pub struct MemorySession {
     catalog: Arc<Mutex<Catalog>>,
-    dialect: SqlDialect,
+    dialect: Dialect,
     user: String,
     cancel: Arc<AtomicBool>,
     prepared: HashMap<String, Prepared>,
@@ -190,10 +378,16 @@ impl MemorySession {
     }
 
     fn wire_dialect(&self) -> Dialect {
-        match self.dialect {
-            SqlDialect::Pg => Dialect::Pg,
-            SqlDialect::MySql => Dialect::Mysql,
-        }
+        self.dialect
+    }
+
+    /// Explicit parse dialect for embedded (Sqlite/Duckdb) sessions.
+    pub fn parse_dialect(&self) -> Dialect {
+        self.dialect
+    }
+
+    pub fn set_parse_dialect(&mut self, dialect: Dialect) {
+        self.dialect = dialect;
     }
 
     fn check_cancel(&self) -> WireResult<()> {
@@ -787,11 +981,13 @@ fn command(tag: impl Into<String>, affected: u64) -> Output {
     }
 }
 
-fn default_show_value(name: &str, dialect: SqlDialect) -> Option<String> {
+fn default_show_value(name: &str, dialect: Dialect) -> Option<String> {
     Some(match name {
         "server_version" => match dialect {
-            SqlDialect::Pg => "17.2 (dendro 0.1)".to_string(),
-            SqlDialect::MySql => "8.0.36-dendro".to_string(),
+            Dialect::Pg => "17.2 (dendro 0.1)".to_string(),
+            Dialect::Mysql => "8.0.36-dendro".to_string(),
+            Dialect::Sqlite => "3.50.4-dendro".to_string(),
+            Dialect::Duckdb => "v2.0.1-dendro".to_string(),
         },
         "server_encoding" | "client_encoding" => "UTF8".to_string(),
         "standard_conforming_strings" | "integer_datetimes" => "on".to_string(),
@@ -817,7 +1013,10 @@ impl WireSession for MemorySession {
     }
 
     fn set_dialect(&mut self, dialect: SqlDialect) {
-        self.dialect = dialect;
+        self.dialect = match dialect {
+            SqlDialect::Pg => Dialect::Pg,
+            SqlDialect::MySql => Dialect::Mysql,
+        };
     }
 
     fn set_user(&mut self, user: &str) {
@@ -1017,7 +1216,7 @@ fn execute_query(
     catalog: &Catalog,
     params: &[SqlValue],
     param_types: &[ColType],
-    _dialect: SqlDialect,
+    _dialect: Dialect,
     cancel: Option<&AtomicBool>,
 ) -> WireResult<(Vec<ColumnMeta>, Vec<Vec<SqlValue>>)> {
     let cancel_flag = cancel;
@@ -1028,6 +1227,46 @@ fn execute_query(
                 "canceling statement due to user request",
             ));
         }
+    }
+    if !query.with.is_empty() || query.recursive {
+        return Err(SqlError::not_supported(
+            "WITH/CTE is not executable in the reference session",
+        ));
+    }
+    if !query.set_ops.is_empty() {
+        return Err(SqlError::not_supported(
+            "set operations are not executable in the reference session",
+        ));
+    }
+    if !query.distinct_on.is_empty() {
+        return Err(SqlError::not_supported(
+            "DISTINCT ON is not executable in the reference session",
+        ));
+    }
+    if query.qualify.is_some() {
+        return Err(SqlError::not_supported(
+            "QUALIFY is not executable in the reference session",
+        ));
+    }
+    if query.group_by_all || query.order_by_all {
+        return Err(SqlError::not_supported(
+            "GROUP/ORDER BY ALL is not executable in the reference session",
+        ));
+    }
+    if query.limit_percent || query.fetch_with_ties {
+        return Err(SqlError::not_supported(
+            "LIMIT PERCENT / FETCH WITH TIES is not executable in the reference session",
+        ));
+    }
+    if !query.window_defs.is_empty() {
+        return Err(SqlError::not_supported(
+            "WINDOW clause is not executable in the reference session",
+        ));
+    }
+    if query.values.is_some() {
+        return Err(SqlError::not_supported(
+            "VALUES query is not executable in the reference session",
+        ));
     }
     let relation = match &query.from {
         None => Relation {
@@ -1204,7 +1443,12 @@ fn expand_items(
     let mut out = Vec::new();
     for item in items {
         match item {
-            SelectItem::Wildcard { table, .. } => {
+            SelectItem::Wildcard {
+                table,
+                exclude,
+                replace,
+                rename,
+            } => {
                 let mut matched = false;
                 for binding in schema {
                     if let Some(qualifier) = table {
@@ -1217,8 +1461,32 @@ fn expand_items(
                         }
                     }
                     matched = true;
+                    let excluded = exclude.iter().any(|name| {
+                        let name = name.rsplit('.').next().unwrap_or(name);
+                        binding.name.eq_ignore_ascii_case(name)
+                    });
+                    if excluded {
+                        continue;
+                    }
+                    if let Some((expr, _)) = replace
+                        .iter()
+                        .find(|(_, name)| binding.name.eq_ignore_ascii_case(name))
+                    {
+                        let ty = infer_expr_type(module, *expr, schema, param_types)?;
+                        out.push(Projection {
+                            name: binding.name.clone(),
+                            source: ProjectionSource::Ir(*expr),
+                            ty,
+                        });
+                        continue;
+                    }
+                    let name = rename
+                        .iter()
+                        .find(|(old, _)| binding.name.eq_ignore_ascii_case(old))
+                        .map(|(_, new)| new.clone())
+                        .unwrap_or_else(|| binding.name.clone());
                     out.push(Projection {
-                        name: binding.name.clone(),
+                        name,
                         source: ProjectionSource::Column {
                             table: binding.table.clone(),
                             name: binding.name.clone(),
@@ -1260,7 +1528,12 @@ fn describe_items(
     let mut out = Vec::new();
     for item in items {
         match item {
-            SelectItem::Wildcard { table, .. } => {
+            SelectItem::Wildcard {
+                table,
+                exclude,
+                replace,
+                rename,
+            } => {
                 let mut matched = false;
                 for binding in schema {
                     if let Some(qualifier) = table {
@@ -1273,10 +1546,30 @@ fn describe_items(
                         }
                     }
                     matched = true;
-                    out.push(ColumnMeta {
-                        name: binding.name.clone(),
-                        ty: binding.ty,
+                    let excluded = exclude.iter().any(|name| {
+                        let name = name.rsplit('.').next().unwrap_or(name);
+                        binding.name.eq_ignore_ascii_case(name)
                     });
+                    if excluded {
+                        continue;
+                    }
+                    if let Some((expr, _)) = replace
+                        .iter()
+                        .find(|(_, name)| binding.name.eq_ignore_ascii_case(name))
+                    {
+                        let ty = infer_expr_type(module, *expr, schema, param_types)?;
+                        out.push(ColumnMeta {
+                            name: binding.name.clone(),
+                            ty,
+                        });
+                        continue;
+                    }
+                    let name = rename
+                        .iter()
+                        .find(|(old, _)| binding.name.eq_ignore_ascii_case(old))
+                        .map(|(_, new)| new.clone())
+                        .unwrap_or_else(|| binding.name.clone());
+                    out.push(ColumnMeta { name, ty: binding.ty });
                 }
                 if !matched {
                     if let Some(qualifier) = table {
