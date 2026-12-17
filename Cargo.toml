@@ -3,17 +3,11 @@ name = "dendro-sql"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Dendro SQL frontend: parse / plan IR / rewrite / text IR (IO-free, engine-independent)"
+description = "Dendro wire-protocol core for PG/MySQL (pgwire/mywire); no SQL parser or frontend"
 publish = false
 
 [dependencies]
-dendro-ir = { workspace = true }
-dendro-parse = { workspace = true }
-sqlparser = { workspace = true }
 thiserror = { workspace = true }
-# rc：Catalog IR 的 ValueTypeBinding 以 Arc<ValueType> 共享定义（build 期解析完，不留名字）
-serde = { workspace = true, features = ["rc"] }
-serde_json = { workspace = true }
 
 [workspace]
 resolver = "2"
@@ -26,9 +20,4 @@ license = "Apache-2.0"
 authors = ["dendro contributors"]
 
 [workspace.dependencies]
-dendro-ir = { git = "https://github.com/coreseekdev/dendro-ir.git", rev = "74c9b66e753e05e0b90883795f79f0f77a8a8bc5" }
-dendro-parse = { git = "https://github.com/coreseekdev/dendro-parse.git", rev = "6f8331a38bf45ab85364c6b3e420c44e09ac3010" }
-sqlparser = { version = "0.62", features = ["visitor"] }
 thiserror = "2"
-serde = { version = "1", features = ["derive", "rc"] }
-serde_json = "1"

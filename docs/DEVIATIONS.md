@@ -219,3 +219,16 @@
   `std.encoding_style` chunk 化 byte2byte、`std.syntax_node`/`syntax_token`
   fallback、`parse_ir` 与全量语料门禁；14,631 行语料 byte2byte 0 silent_loss/
   0 explicit_unsupported。
+
+## D-39 gate wire-only 最终收口（2026-12-17）
+
+- 按 `解析相关的逻辑全部在 parse 中，gate 仅处理 wire 格式`：删除 gate 剩余
+  SQL 文本解析/sqlparser 前端（`src/parse.rs`、`dialect.rs` 的 sqlparser
+  profile、`access/agg/catalog/canonical/emit/host/meta/optimize/pipeline/
+  plan/policy/privs/scan/ssa_bridge/ssa_passes/stmtir/text_util/unparse/validate`
+  及根 tests/goldens/corpus）；`Cargo.toml` 删除 sqlparser/dendro-ir/
+  dendro-parse/serde 依赖，仅保留 `thiserror`。
+- 保留 wire core：`src/wire.rs`、`src/error.rs`、最小 `SqlDialect::{Pg,MySql}`
+  与 `crates/dendro-pgwire`/`dendro-mywire`。旧前端逻辑可从 git 历史恢复；
+  当前解析/lowering/emit/e2e 已由 dendro-parse + dendro-ir 承担。
+- 验证：`cargo test --workspace --offline` 24 套件 163 通过 / 0 失败。

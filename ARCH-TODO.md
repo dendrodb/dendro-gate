@@ -104,3 +104,10 @@
     `std.encoding_style`、fallback `std.syntax_node`/`syntax_token`、单步 strip
     nanopass、全量 e2e 与 oracle 报告；Allium 规范化见 `spec/parse-e2e.allium`
     与 `dendro-ir/spec/e2e-restore.allium`。
+
+- [x] **SA11 — gate wire-only 最终收口**（2026-12-17）
+  - gate 仅保留 `wire.rs`/`error.rs`/最小 `SqlDialect::{Pg,MySql}` 与 pgwire/mywire；
+    删除全部 SQL 文本解析、sqlparser profile、计划/重写/策略/发射/校验前端与测试；
+    `Cargo.toml` 无任何 SQL parser 依赖。
+  - 解析/IR/e2e/oracle 全在 dendro-parse（IR 定义在 dendro-ir）；gate workspace
+    24 套件 163 通过零失败。

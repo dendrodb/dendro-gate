@@ -322,3 +322,11 @@
     统一为 `(sql, DialectProfile)` enum API（dendro-peg@549d667）。
   - 全量 e2e（9 语料 14,631 行 byte2byte）与 oracle 报告迁入 dendro-parse；
     gate 全量测试（wire PG/MySQL frontend + pgwire/mywire）零失败。
+
+- [x] **SQ18 gate 彻底收口为 wire-only（移除残留 SQL 前端/sqlparser）**（2026-12-17）
+  - 删除 gate 内所有 SQL 文本解析/前端/规划/校验/重写/发射模块与测试：
+    `src/{parse,dialect(sqlparser profile),access,agg,catalog,canonical,emit,host,meta,optimize,pipeline,plan,policy,privs,scan,ssa_bridge,ssa_passes,stmtir,text_util,unparse,validate}.rs` 及根 `tests/`；`Cargo.toml` 删除
+    `sqlparser`/`dendro-ir`/`dendro-parse`/`serde*` 依赖，仅保留 `thiserror`；
+    `src/dialect.rs` 仅保留 wire 方言标识 `SqlDialect::{Pg,MySql}`。
+  - 保留 `src/wire.rs` / `src/error.rs` / pgwire/mywire crates；`cargo test --workspace`
+    24 套件 163 通过 / 0 失败。SQL 解析/lowering/e2e/emit 仍全部在 dendro-parse。
