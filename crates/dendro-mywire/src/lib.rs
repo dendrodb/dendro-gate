@@ -125,10 +125,9 @@ fn parse_kill_query(payload: &[u8]) -> Option<u32> {
     let upper = sql.to_ascii_uppercase();
     let rest = if let Some(rest) = upper.strip_prefix("KILL QUERY") {
         rest.trim()
-    } else if let Some(rest) = upper.strip_prefix("KILL") {
-        rest.trim()
     } else {
-        return None;
+        let rest = upper.strip_prefix("KILL")?;
+        rest.trim()
     };
     rest.parse::<u32>().ok()
 }

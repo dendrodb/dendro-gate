@@ -818,14 +818,14 @@ impl MyClient {
             .ok_or_else(|| SqlError::io("upstream closed during COM_STMT_EXECUTE"))?;
         let status_flags;
         match first.payload.first().copied() {
-            Some(ERR_HEADER) => return Err(parse_err_packet(&first.payload)),
+            Some(ERR_HEADER) => Err(parse_err_packet(&first.payload)),
             Some(0x00) if first.payload.len() >= 7 => {
                 let (affected, status, tag) = parse_ok(&first.payload)?;
                 self.update_status(status);
-                return Ok(Output::Command { tag, affected });
+                Ok(Output::Command { tag, affected })
             }
             Some(0xFB) => {
-                return Err(SqlError::not_supported(
+                Err(SqlError::not_supported(
                     "LOAD DATA LOCAL INFILE is not supported by the gateway client",
                 ))
             }
@@ -865,9 +865,9 @@ impl MyClient {
                     rows.push(decode_binary_row(&columns, &pkt.payload, self.legacy_bitmap)?);
                 }
                 self.update_status(status_flags);
-                return Ok(Output::Rows(RecordSet { columns, rows }));
+                Ok(Output::Rows(RecordSet { columns, rows }))
             }
-            None => return Err(SqlError::io("upstream closed with empty execute packet")),
+            None => Err(SqlError::io("upstream closed with empty execute packet")),
         }
     }
 
@@ -1867,9 +1867,9 @@ fn connect_tcp(addr: &str, timeout: Option<Duration>) -> io::Result<TcpStream> {
                     Err(err) => last = Some(err),
                 }
             }
-            Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::Other, "connect failed")))
+            Err(last.unwrap_or_else(|| io::Error::other("connect failed")))
         }
-        None => TcpStream::connect(&addr),
+        None => TcpStream::connect(addr),
     }
 }
 

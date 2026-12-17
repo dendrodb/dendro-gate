@@ -16,15 +16,15 @@ pub(crate) fn common_name(der: &[u8]) -> Option<String> {
         pos += tlv_len(&tbs[pos..])?;
     }
     // serialNumber INTEGER
-    pos += tlv_len(&tbs.get(pos..)?)?;
+    pos += tlv_len(tbs.get(pos..)?)?;
     // signature AlgorithmIdentifier SEQUENCE
-    pos += tlv_len(&tbs.get(pos..)?)?;
+    pos += tlv_len(tbs.get(pos..)?)?;
     // issuer Name SEQUENCE
-    pos += tlv_len(&tbs.get(pos..)?)?;
+    pos += tlv_len(tbs.get(pos..)?)?;
     // validity Validity SEQUENCE
-    pos += tlv_len(&tbs.get(pos..)?)?;
+    pos += tlv_len(tbs.get(pos..)?)?;
     // subject Name SEQUENCE
-    let (tag, subject) = read_tlv(&tbs.get(pos..)?)?;
+    let (tag, subject) = read_tlv(tbs.get(pos..)?)?;
     if tag != 0x30 {
         return None;
     }
@@ -53,8 +53,10 @@ pub(crate) fn common_name(der: &[u8]) -> Option<String> {
                 0x14 => val.iter().map(|b| *b as char).collect(),
                 0x1E => {
                     let units: Vec<u16> = val
-                        .chunks_exact(2)
-                        .map(|c| u16::from_be_bytes([c[0], c[1]]))
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .map(|c| u16::from_be_bytes(*c))
                         .collect();
                     String::from_utf16(&units).ok()?
                 }

@@ -96,9 +96,13 @@ fn tls_client_config() -> Arc<rustls::ClientConfig> {
         roots.add(cert.expect("CA pem")).expect("add root");
     }
     Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
+        rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("default protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth(),
     )
 }
 
@@ -234,8 +238,10 @@ fn row_value(row: &[u8]) -> Vec<u8> {
 
 #[test]
 fn ssl_request_upgrades_to_tls_and_serves_query() {
-    let mut cfg = MyConfig::default();
-    cfg.tls = Some(tls_server_config());
+    let cfg = MyConfig {
+        tls: Some(tls_server_config()),
+        ..Default::default()
+    };
     let (mut raw, worker) = spawn(cfg);
 
     // 1. greeting 宣告 CLIENT_SSL（seq 0）
@@ -286,9 +292,11 @@ fn ssl_request_upgrades_to_tls_and_serves_query() {
 
 #[test]
 fn native_password_over_tls_is_accepted() {
-    let mut cfg = MyConfig::default();
-    cfg.password = Some("secret".into());
-    cfg.tls = Some(tls_server_config());
+    let cfg = MyConfig {
+        password: Some("secret".into()),
+        tls: Some(tls_server_config()),
+        ..Default::default()
+    };
     let (mut raw, worker) = spawn(cfg);
 
     let (_, greeting) = read_packet(&mut raw);
@@ -347,8 +355,10 @@ fn ssl_request_without_tls_config_still_errors_1043() {
 
 #[test]
 fn bad_tls_handshake_closes_without_panic() {
-    let mut cfg = MyConfig::default();
-    cfg.tls = Some(tls_server_config());
+    let cfg = MyConfig {
+        tls: Some(tls_server_config()),
+        ..Default::default()
+    };
     let (mut raw, worker) = spawn(cfg);
 
     let _ = read_packet(&mut raw); // greeting

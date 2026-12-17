@@ -61,7 +61,7 @@ fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
 
 #[test]
 fn random_message_sequences_do_not_panic() {
-    let tags = [b'P', b'B', b'E', b'S', b'Q', b'D', b'C', b'H', b'X'];
+    let tags = *b"PBESQDCHX";
     for seed in 0..200 {
         let (mut client, server) = common::socket_pair().expect("pair");
         let worker = thread::spawn(move || {

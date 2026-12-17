@@ -391,9 +391,7 @@ fn command_output_maps_to_ok_packet() {
     );
     assert_eq!(parse_column_def(&packets[1]).1, MYSQL_TYPE_VAR_STRING);
 
-    let mut values = Vec::new();
-    values.push(1);
-    values.push(b'x');
+    let values = vec![1, b'x'];
     let packets = c.cmd(&exec_payload(
         1,
         &[0],

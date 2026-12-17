@@ -283,7 +283,7 @@ fn pg_proxy_propagates_cancel_to_upstream() {
         thread::sleep(Duration::from_millis(80));
         cancel_handle.cancel().expect("send cancel");
     });
-    let err = client.exec("SELECT slow").err().expect("cancel must fail query");
+    let err = client.exec("SELECT slow").expect_err("cancel must fail query");
     assert_eq!(err.state, "57014");
     cancel_thread.join().expect("cancel thread");
 
@@ -335,7 +335,7 @@ fn mysql_proxy_propagates_kill_query_cancel_to_upstream() {
         thread::sleep(Duration::from_millis(80));
         cancel_handle.cancel().expect("send KILL QUERY");
     });
-    let err = client.exec("SELECT slow").err().expect("cancel must fail query");
+    let err = client.exec("SELECT slow").expect_err("cancel must fail query");
     assert_eq!(err.state, "57014");
     cancel_thread.join().expect("cancel thread");
 

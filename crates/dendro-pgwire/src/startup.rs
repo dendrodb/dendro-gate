@@ -61,6 +61,8 @@ pub struct BackendKey {
 /// - `"0"` → `Ok(None)`（禁用，覆盖配置里的非零默认值）；
 /// - 正整数 → `Ok(Some(ms))`；
 /// - 负数/非数字/超过 PostgreSQL 的 `INT_MAX` 毫秒上限 → `Err(())`。
+// 保持 `Result<_, ()>`：调用方只关心「合法/非法」，返回值无需携带细节。
+#[allow(clippy::result_unit_err)]
 pub fn parse_statement_timeout(raw: &str) -> Result<Option<Duration>, ()> {
     let ms: u64 = raw.trim().parse().map_err(|_| ())?;
     // PostgreSQL 的 statement_timeout 是 int（毫秒），超过即非法值。
@@ -293,7 +295,7 @@ fn auth_md5(
         );
     };
     let salt_vec = crate::client::random_bytes(4)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.message))?;
+        .map_err(|e| io::Error::other(e.message))?;
     let salt = [salt_vec[0], salt_vec[1], salt_vec[2], salt_vec[3]];
     pg.send(&BeMessage::AuthenticationMd5Password(salt));
     pg.flush()?;
@@ -368,11 +370,11 @@ fn auth_scram(
         return fatal_auth(pg, codes::PROTOCOL_VIOLATION, "SCRAM client-first-message missing nonce");
     }
     let server_nonce_bytes = crate::client::random_bytes(18)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.message))?;
+        .map_err(|e| io::Error::other(e.message))?;
     let server_nonce = crate::client::b64_encode(&server_nonce_bytes);
     let combined_nonce = format!("{client_nonce}{server_nonce}");
     let salt = crate::client::random_bytes(16)
-        .map_err(|e| io::Error::new(io::ErrorKind::Other, e.message))?;
+        .map_err(|e| io::Error::other(e.message))?;
     let iterations: u32 = 4096;
     let server_first = format!(
         "r={combined_nonce},s={},i={iterations}",

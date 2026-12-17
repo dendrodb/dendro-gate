@@ -18,6 +18,13 @@ fn invalid(msg: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, msg.into())
 }
 
+// ring 后端在 rustls 0.23 中已标记 deprecated（仅因不支持后量子算法）；
+// 本项目刻意避免引入 aws-lc-rs 所要求的 C/汇编构建链，故显式保留 ring。
+#[allow(deprecated)]
+fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// 从 PEM 字节构建 TLS 服务端配置（证书链 + 私钥）。
 ///
 /// 证书链按文件顺序下发（叶子在前）；私钥支持 PKCS#8 / PKCS#1 / SEC1。
@@ -30,7 +37,9 @@ pub fn server_config_from_pem(cert_pem: &[u8], key_pem: &[u8]) -> io::Result<Arc
     }
     let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &key_pem[..])?
         .ok_or_else(|| invalid("TLS key PEM contains no private key"))?;
-    let config = ServerConfig::builder()
+    let config = ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| invalid(format!("invalid TLS protocol versions: {e}")))?
         .with_no_client_auth()
         .with_single_cert(certs, key)
         .map_err(|e| invalid(format!("invalid TLS certificate/key pair: {e}")))?;
@@ -72,7 +81,9 @@ pub fn client_config_from_pem(ca_pem: &[u8]) -> io::Result<Arc<rustls::ClientCon
             .add(cert)
             .map_err(|e| invalid(format!("invalid TLS CA certificate: {e}")))?;
     }
-    let config = rustls::ClientConfig::builder()
+    let config = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| invalid(format!("invalid TLS protocol versions: {e}")))?
         .with_root_certificates(roots)
         .with_no_client_auth();
     Ok(Arc::new(config))
@@ -112,10 +123,13 @@ pub fn server_config_from_pem_mtls(
             .add(cert)
             .map_err(|e| invalid(format!("invalid client CA certificate: {e}")))?;
     }
-    let verifier = rustls::server::WebPkiClientVerifier::builder(Arc::new(roots))
-        .build()
-        .map_err(|e| invalid(format!("invalid client cert verifier config: {e}")))?;
-    let config = ServerConfig::builder()
+    let verifier =
+        rustls::server::WebPkiClientVerifier::builder_with_provider(Arc::new(roots), crypto_provider())
+            .build()
+            .map_err(|e| invalid(format!("invalid client cert verifier config: {e}")))?;
+    let config = ServerConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| invalid(format!("invalid TLS protocol versions: {e}")))?
         .with_client_cert_verifier(verifier)
         .with_single_cert(certs, key)
         .map_err(|e| invalid(format!("invalid TLS certificate/key pair: {e}")))?;
@@ -157,7 +171,9 @@ pub fn client_config_from_pem_with_client_cert(
     }
     let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut &key_pem[..])?
         .ok_or_else(|| invalid("TLS client key PEM contains no private key"))?;
-    let config = rustls::ClientConfig::builder()
+    let config = rustls::ClientConfig::builder_with_provider(crypto_provider())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| invalid(format!("invalid TLS protocol versions: {e}")))?
         .with_root_certificates(roots)
         .with_client_auth_cert(certs, key)
         .map_err(|e| invalid(format!("invalid client cert/key: {e}")))?;

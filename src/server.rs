@@ -214,8 +214,7 @@ impl RunningGateway {
                 }
                 Err(_) => {
                     if first_error.is_none() {
-                        first_error = Some(io::Error::new(
-                            io::ErrorKind::Other,
+                        first_error = Some(io::Error::other(
                             "gateway listener thread panicked",
                         ));
                     }

@@ -44,7 +44,7 @@ fn pg_query(s: &mut TcpStream, sql: &str) -> Vec<(u8, Vec<u8>)> {
     let mut payload = sql.as_bytes().to_vec();
     payload.push(0);
     let len = (payload.len() + 4) as i32;
-    s.write_all(&[b'Q']).expect("write Q");
+    s.write_all(b"Q").expect("write Q");
     s.write_all(&len.to_be_bytes()).expect("write len");
     s.write_all(&payload).expect("write sql");
     let mut messages = Vec::new();

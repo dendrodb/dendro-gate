@@ -185,26 +185,26 @@ fn start_upstream(kind: SqlDialect) -> (String, Arc<AtomicBool>, thread::JoinHan
     });
     let handle = match kind {
         SqlDialect::Pg => {
-            let h = thread::spawn(move || {
+            
+            thread::spawn(move || {
                 let _ = dendro_pgwire::serve_listener_with_shutdown(
                     listener,
                     PgConfig::trust(),
                     factory,
                     sh,
                 );
-            });
-            h
+            })
         }
         SqlDialect::MySql => {
-            let h = thread::spawn(move || {
+            
+            thread::spawn(move || {
                 let _ = dendro_mywire::serve_listener_with_shutdown(
                     listener,
                     MyConfig::default(),
                     factory,
                     sh,
                 );
-            });
-            h
+            })
         }
     };
     (addr, shutdown, handle, c)

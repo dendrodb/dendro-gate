@@ -1512,9 +1512,9 @@ fn connect_tcp(addr: &str, timeout: Option<Duration>) -> io::Result<TcpStream> {
                     Err(err) => last = Some(err),
                 }
             }
-            Err(last.unwrap_or_else(|| io::Error::new(io::ErrorKind::Other, "connect failed")))
+            Err(last.unwrap_or_else(|| io::Error::other("connect failed")))
         }
-        None => TcpStream::connect(&addr),
+        None => TcpStream::connect(addr),
     }
 }
 
@@ -1669,13 +1669,13 @@ pub(crate) fn b64_encode(data: &[u8]) -> String {
         let b2 = data.get(i + 2).copied();
         out.push(B64[(b0 >> 2) as usize] as char);
         out.push(B64[(((b0 & 0x03) << 4) | (b1.unwrap_or(0) >> 4)) as usize] as char);
-        if b1.is_some() {
-            out.push(B64[(((b1.unwrap() & 0x0f) << 2) | (b2.unwrap_or(0) >> 6)) as usize] as char);
+        if let Some(b1) = b1 {
+            out.push(B64[(((b1 & 0x0f) << 2) | (b2.unwrap_or(0) >> 6)) as usize] as char);
         } else {
             out.push('=');
         }
-        if b2.is_some() {
-            out.push(B64[(b2.unwrap() & 0x3f) as usize] as char);
+        if let Some(b2) = b2 {
+            out.push(B64[(b2 & 0x3f) as usize] as char);
         } else {
             out.push('=');
         }
@@ -1689,7 +1689,7 @@ pub(crate) fn b64_decode(input: &str) -> WireResult<Vec<u8>> {
         .bytes()
         .filter(|b| !b.is_ascii_whitespace())
         .collect();
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(proto_err("invalid base64 length"));
     }
     let decode = |c: u8| -> Option<u8> {

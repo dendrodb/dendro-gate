@@ -89,14 +89,14 @@ fn proxy_rejects_cross_dialect_without_connect_and_honors_cancel_token() {
     ));
     let mut session = ProxySession::new(pool);
     session.set_dialect(SqlDialect::MySql);
-    let err = session.exec("SELECT 1").err().expect("cross dialect rejected");
+    let err = session.exec("SELECT 1").expect_err("cross dialect rejected");
     assert_eq!(err.state, "0A000");
 
     session.set_dialect(SqlDialect::Pg);
     session
         .cancel_token()
         .store(true, Ordering::Release);
-    let err = session.exec("SELECT 1").err().expect("cancel rejected");
+    let err = session.exec("SELECT 1").expect_err("cancel rejected");
     assert_eq!(err.state, "57014");
 }
 
