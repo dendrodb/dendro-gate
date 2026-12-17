@@ -10,7 +10,7 @@ Dendro SQL 网关前端——parse 包装 / 逻辑计划 IR / 纯重写链 / Row
 
 Phase-1 SQL 可重构与全量 e2e 还原全部在 dendro-parse 直连库中实现（见
 `dendro-parse/docs/E2E-RESTORE.md`：`E2eStrategy` byte2byte/structural/result、
-`std.encoding_style` 编码风格 IR + 单步 strip nanopass、全语料 13,631 行
+`std.encoding_style` 编码风格 IR + 单步 strip nanopass、全语料 14,631 行
 byte2byte 0 silent_loss/0 explicit_unsupported、DuckDB/SQLite CLI oracle）。
 dendro-gate 仅处理有 wire 协议的 PG/MySQL（pgwire/mywire）；SQLite/SLT(Duck)/
 DuckDB 不进入 gate。

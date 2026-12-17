@@ -217,5 +217,5 @@
   `parse_sql_tree_bytes(sql, DialectProfile)`（删除每 profile 独立函数）。
 - `dendro-parse` 负责全部解析/lowering/emit/e2e：新增 `E2eStrategy` enum、
   `std.encoding_style` chunk 化 byte2byte、`std.syntax_node`/`syntax_token`
-  fallback、`parse_ir` 与全量语料门禁；13,631 行语料 byte2byte 0 silent_loss/
+  fallback、`parse_ir` 与全量语料门禁；14,631 行语料 byte2byte 0 silent_loss/
   0 explicit_unsupported。

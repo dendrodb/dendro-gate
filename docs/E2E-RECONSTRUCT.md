@@ -5,7 +5,7 @@ Phase-1 SQL e2e 还原（byte2byte/structural/result 策略、`std.encoding_styl
 **dendro-parse 直连库**：
 
 - 规范与结果：`dendro-parse/docs/E2E-RESTORE.md`
-- 全量报告：`dendro-parse/reports/e2e/*.json`（9 语料 13,631 行，byte2byte
+- 全量报告：`dendro-parse/reports/e2e/*.json`（9 语料 14,631 行，byte2byte
   parser-accepted 行 `explicit_unsupported=0` / `silent_loss=0`）
 - oracle：`dendro-parse/reports/oracle/{duckdb,sqlite}_semantics.json`
 - Allium：`dendro-ir/spec/e2e-restore.allium`、

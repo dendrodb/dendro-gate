@@ -320,5 +320,5 @@
     及 gate 侧 e2e/oracle 资产/报告/脚本。
   - 同方言 Gateway 改调用 `dendro_parse::emit_ir::emit_sql`；`parse_sql_tree`
     统一为 `(sql, DialectProfile)` enum API（dendro-peg@549d667）。
-  - 全量 e2e（9 语料 13,631 行 byte2byte）与 oracle 报告迁入 dendro-parse；
+  - 全量 e2e（9 语料 14,631 行 byte2byte）与 oracle 报告迁入 dendro-parse；
     gate 全量测试（wire PG/MySQL frontend + pgwire/mywire）零失败。
