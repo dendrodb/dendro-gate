@@ -1,7 +1,7 @@
 # Deployable gateway (PG / MySQL)
 
-> 状态：2026-12-17。`dendro-gate` workspace 现在包含可执行网关
-> `dendro-gate`（package `dendro-gateway`）。wire-only 契约已上移至
+> 状态：2026-12-17。`dendro-gateway` workspace 现在包含可执行网关
+> `dendro-gateway`（package `dendro-gateway`）。wire-only 契约已上移至
 > `dendro-ir::wire`（与 `spec/wire.allium` 同仓）；SQL 解析/归一化在
 > `dendro-parse::statement`；参考执行运行时在独立 crate `dendro-session`
 > （in-memory，可替换）。本仓为 virtual workspace，不再维护独立 `dendro-sql` crate。
@@ -13,7 +13,7 @@ dendro-ir::wire             wire types / WireSession trait / ConnGuard / SqlErro
 dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
 dendro-parse::statement     PG/MySQL/SQLite/DuckDB(含扩展) -> IR 对齐 Statement AST（纯前端）
 dendro-session              参考内存会话运行时（catalog/DDL/DML/查询/事务/预编译）
-dendro-gateway              服务装配（监听/TLS/认证/生命周期）+ dendro-gate CLI
+dendro-gateway              服务装配（监听/TLS/认证/生命周期）+ dendro-gateway CLI
 ```
 
 `dendro-parse::statement::parse_statements(sql, Dialect::{Pg,Mysql,Sqlite,Duckdb})`
@@ -44,10 +44,10 @@ CTE（含递归）、子查询（标量/EXISTS/IN/FROM 派生表）、集合运�
 ## 构建与启动
 
 ```sh
-cargo build --release -p dendro-gateway --bin dendro-gate
-./target/release/dendro-gate --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
+cargo build --release -p dendro-gateway --bin dendro-gateway
+./target/release/dendro-gateway --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
 # Windows:
-target\release\dendro-gate.exe --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
+target\release\dendro-gateway.exe --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
 ```
 
 CLI（同时支持同名环境变量）：

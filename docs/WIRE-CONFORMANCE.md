@@ -1,6 +1,6 @@
 # Wire 兼容矩阵（PG / MySQL）
 
-> 基线：dendro-gate（`dendro-ir::wire` contract, wire crates `dendro-pgwire`/`dendro-mywire`），2026-12-17。
+> 基线：dendro-gateway（`dendro-ir::wire` contract, wire crates `dendro-pgwire`/`dendro-mywire`），2026-12-17。
 > 测试即证据；未列“完成”的项不作为兼容承诺。
 
 ## PostgreSQL
@@ -49,6 +49,6 @@
 ## 结论
 
 - 协议编解码、认证/TLS、扩展查询、prepared/游标/长数据、取消/超时、事务状态与 fuzz 已有基线；
-- 参考内存会话 `dendro_session::MemorySession` 已提供并接入 `dendro-gate` CLI；产品级仍缺
+- 参考内存会话 `dendro_session::MemorySession` 已提供并接入 `dendro-gateway` CLI；产品级仍缺
   持久化/优化器引擎、JDBC/mysql client 驱动级冒烟，以及 Windows 实机测试证据
   （CI 矩阵已配置）。

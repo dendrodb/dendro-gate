@@ -1,4 +1,4 @@
-//! Cross-platform CLI entrypoint: `dendro-gate [options]`.
+//! Cross-platform CLI entrypoint: `dendro-gateway [options]`.
 //!
 //! Parses arguments/env manually (no extra CLI dependency), installs a
 //! platform-neutral Ctrl-C handler via `ctrlc`, binds listeners, prints ready
@@ -17,10 +17,10 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 fn usage() -> String {
     format!(
-        "dendro-gate {VERSION} — deployable PostgreSQL/MySQL wire gateway
+        "dendro-gateway {VERSION} — deployable PostgreSQL/MySQL wire gateway
 
 USAGE:
-    dendro-gate [OPTIONS]
+    dendro-gateway [OPTIONS]
 
 OPTIONS:
     --host <HOST>                    Listen address (default: 127.0.0.1, env DENDRO_GATE_HOST)
@@ -136,7 +136,7 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if parsed.version {
-        println!("dendro-gate {VERSION}");
+        println!("dendro-gateway {VERSION}");
         return Ok(());
     }
     let shutdown = Arc::new(AtomicBool::new(false));
@@ -159,20 +159,20 @@ fn run() -> Result<(), String> {
     let tls = parsed.config.tls_cert.is_some();
     if let Some(addr) = pg_addr {
         println!(
-            "dendro-gate: PostgreSQL listening on {addr} (auth={}, tls={})",
+            "dendro-gateway: PostgreSQL listening on {addr} (auth={}, tls={})",
             auth(parsed.config.pg_password.as_ref()),
             if tls { "on" } else { "off" }
         );
     }
     if let Some(addr) = mysql_addr {
         println!(
-            "dendro-gate: MySQL listening on {addr} (auth={}, tls={})",
+            "dendro-gateway: MySQL listening on {addr} (auth={}, tls={})",
             auth(parsed.config.mysql_password.as_ref()),
             if tls { "on" } else { "off" }
         );
     }
     running.wait().map_err(|e| format!("gateway exited with error: {e}"))?;
-    eprintln!("dendro-gate: shutdown complete");
+    eprintln!("dendro-gateway: shutdown complete");
     Ok(())
 }
 

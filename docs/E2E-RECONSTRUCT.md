@@ -1,4 +1,4 @@
-# E2E 还原与 dendro-gate 边界
+# E2E 还原与 dendro-gateway 边界
 
 Phase-1 SQL e2e 还原（byte2byte/structural/result 策略、`std.encoding_style`
 编码风格 IR、fallback 语法树、全量语料报告、目标方言 oracle）已全部迁到

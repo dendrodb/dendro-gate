@@ -11,8 +11,8 @@ name = "dendro_gateway"
 path = "src/lib.rs"
 
 [[bin]]
-name = "dendro-gate"
-path = "src/bin/dendro-gate.rs"
+name = "dendro-gateway"
+path = "src/bin/dendro-gateway.rs"
 
 [dependencies]
 dendro-ir = { workspace = true }

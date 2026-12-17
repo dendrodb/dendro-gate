@@ -1,6 +1,6 @@
-# TODO — dendro-gate（PG/MySQL wire gateway）
+# TODO — dendro-gateway（PG/MySQL wire gateway）
 
-> 仓库名 `dendro-gate`；wire-only 契约已上移至 `dendro-ir::wire`，本仓为 virtual workspace（不再有 `dendro-sql` crate）。
+> 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`，本仓为 virtual workspace（不再有 `dendro-sql` crate）。
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）
 - 边界：`dendro-ir::wire` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = wire protocol；
@@ -14,7 +14,7 @@
 
 - [x] **SQ1 引擎适配：实现 WireSession（参考内存引擎，2026-12-17）**
   - 完成：`crates/dendro-session` 增加 `MemorySession`（catalog/DDL/DML/查询
-    SELECT/事务 BEGIN-COMMIT-ROLLBACK/预编译/取消轮询/约束检查）与 `dendro-gate`
+    SELECT/事务 BEGIN-COMMIT-ROLLBACK/预编译/取消轮询/约束检查）与 `dendro-gateway`
     CLI/服务装配；解析/归一化在 `dendro-parse::statement`（四方言共用，表达式为
     `dendro-ir` SSA）；
     psql 手工冒烟覆盖 `CREATE TABLE`/多行 `INSERT ... RETURNING`/`SELECT`/
@@ -159,9 +159,10 @@
   - 用途：补齐 TLS/PortalSuspended/cancel/事务状态/错误诊断的协议细节与测试用例；
     不直接复制实现。
 
-- [ ] **SQ14 仓名决策（dendro-gate → ?）**
-  - 候选：`dendro-gate` / `sqlgate` / `sqlwg`；需用户确认后改 GitHub 仓名与本地面向。
-  - 验收：名称 ADR + remote/文档/CI 更新。
+- [x] **SQ14 仓名决策（dendro-gateway）**
+  - 决策（用户确认）：仓库、workspace、package 与 CLI 统一为 `dendro-gateway`；
+    GitHub 仓 `dendrodb/dendro-gateway`，本地目录 `dendro-gateway`。
+  - 完成：remote/文档/CLI/二进制名与 Cargo 配置更新。
 
 - [x] **SQ15 wire 契约测试：SSLRequest / CancelRequest**
   - 完成（2026-12-12）：`crates/dendro-pgwire/tests/wire_contract.rs` 覆盖

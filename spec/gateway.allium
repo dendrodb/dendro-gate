@@ -1,7 +1,7 @@
 -- allium: 3
 -- gateway.allium
 --
--- Deployable gateway contract (dendro-gate workspace):
+-- Deployable gateway contract (dendro-gateway workspace):
 --   * PG/MySQL listeners bind before ready; at least one listener is enabled;
 --   * TLS material is all-or-nothing; connection limit and timeout are bounded;
 --   * Ctrl-C / shutdown stops listener loops on Unix and Windows;

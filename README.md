@@ -1,4 +1,4 @@
-# dendro-gate（PG / MySQL wire gateway workspace）
+# dendro-gateway（PG / MySQL wire gateway workspace）
 
 > wire contract 已上移至 `dendro-ir::wire`（`spec/wire.allium`）；本仓为 virtual workspace，
 > 提供协议实现、参考会话运行时与可部署网关装配，不再维护独立 `dendro-sql` crate。
@@ -9,13 +9,13 @@
 - `crates/dendro-session`：参考内存会话运行时 `dendro-session`（catalog、DDL/DML/查询、
   事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA）；
   命名为 `session` 而非过宽的 `engine` 或 `frontend`；
-- `crates/dendro-gateway`：可部署网关装配（`dendro-gate` CLI、监听生命周期、TLS/认证、
+- `crates/dendro-gateway`：可部署网关装配（`dendro-gateway` CLI、监听生命周期、TLS/认证、
   服务组合与可注入 `SessionFactory`）。部署与 Windows 说明见
   [docs/GATEWAY.md](docs/GATEWAY.md)。
 
 ```sh
-cargo build --release -p dendro-gateway --bin dendro-gate
-./target/release/dendro-gate --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
+cargo build --release -p dendro-gateway --bin dendro-gateway
+./target/release/dendro-gateway --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
 ```
 
 `dendro-parse::statement` 提供 PG/MySQL/SQLite/DuckDB（含 DuckDB 扩展：EXCLUDE/

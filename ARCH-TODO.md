@@ -1,6 +1,6 @@
-# ARCH-TODO — dendro-gate
+# ARCH-TODO — dendro-gateway
 
-> 仓库名 `dendro-gate`；wire-only 契约已上移至 `dendro-ir::wire`（virtual workspace）。
+> 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`（virtual workspace）。
 
 - 基线：`main` @ `13fd549`（2026-12-11）
 - 一般问题见 [TODO.md](TODO.md)
@@ -56,11 +56,12 @@
     GEOMETRY/JSON）与驱动级冒烟。
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
-- [ ] **SA6 命名与职责命名学**
+- [x] **SA6 命名与职责命名学**
   - 现状：gate 已收口为 wire-only core + `dendro-gateway` 装配 + `dendro-session` 参考运行时；
     “wire+frontend gateway” 改为 “wire + server assembly + pluggable engine”。
-  - 方向：确认新名（dendro-gate/sqlgate/sqlwg）。
-  - 验收：ADR + 全仓引用更新。
+  - 决策（用户确认）：统一为 `dendro-gateway`（仓库/workspace/package/CLI/二进制）；
+    边界职责保持 wire-only contract + server assembly + pluggable engine。
+  - 完成：remote/文档/CLI/二进制名与 Cargo 配置更新。
 
 - [ ] **SA7 取消与超时的引擎契约**
   - 现状（2026-12-12）：wire 层 PG CancelRequest（TODO SQ22）与
@@ -96,7 +97,7 @@
   - 架构：dendro-peg 暴露 parse-tree（tokens/nodes/root，不改 vendor grammar）
     → dendro-parse `duckdb.*` lowering（SQLite 兼容走 `std.*` 语义路径，DuckDB
     扩展走 `duckdb.rule/token/option/trivia` 方言节点）
-    → dendro-gate `emit_ir.rs` 结构遍历 emitter（非原始 SQL 回放）。
+    → dendro-gateway `emit_ir.rs` 结构遍历 emitter（非原始 SQL 回放）。
   - 结果：DuckDB smoke 156/156、SQLite-superset smoke 45/45、slt_oracle 227/274
     supported/47 explicit parse boundary、全语料 silent_loss=0；目标 CLI oracle
     DuckDB 16/16 + SQLite 5/5；详见 `docs/E2E-RECONSTRUCT.md`。
@@ -121,7 +122,7 @@
 - [x] **SA12 — 可部署网关与 Windows 兼容**（2026-12-17）
   - `crates/dendro-session`：`MemoryDatabase`/`MemorySession` 参考会话运行时；
     `crates/dendro-gateway`：`GatewayConfig`/`start_with_factory`/`start_with_shutdown` 服务装配、
-    `dendro-gate` CLI（参数/环境变量、TLS、认证、连接上限、语句超时、Ctrl-C）。
+    `dendro-gateway` CLI（参数/环境变量、TLS、认证、连接上限、语句超时、Ctrl-C）。
   - `serve_listener_with_shutdown`（PG/MySQL）：跨平台非阻塞 accept 轮询；
     wire 测试全部改用回环 TCP `socket_pair`，无 `UnixStream`/Unix-only 测试依赖；
     CI 增加 `windows-latest` 矩阵；`spec/gateway.allium` 通过 check/analyse。
