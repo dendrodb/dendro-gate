@@ -12,14 +12,40 @@ use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 use dendro_parse::statement::{
-    parse_statements, BinOp, CreateTable, Delete, Expr, Insert, JoinKind, OrderItem,
-    Query, Script, SelectItem, Stmt, TableRef, UnaryOp, Update, ValueType, WireDialect,
+    parse_statements, Attr, CreateTable, Delete, Dialect, Expr, Insert, JoinKind, Module,
+    Operation, OrderItem, Query, Script, SelectItem, Stmt, TableRef, Type, Update, ValueDef,
 };
 use dendro_sql::wire::{
     days_from_civil, to_text, ColType, ColumnMeta, Output, PrepareMeta,
     RecordSet, SqlValue, WireResult, WireSession,
 };
 use dendro_sql::{SqlDialect, SqlError};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UnaryOp {
+    Neg,
+    Pos,
+    Not,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BinOp {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Mod,
+    Concat,
+    Eq,
+    Ne,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    NullSafeEq,
+    And,
+    Or,
+}
 
 // ---------------------------------------------------------------------------
 // Public database / session handles
@@ -154,10 +180,10 @@ impl GatewaySession {
         MemoryDatabase::new().connect()
     }
 
-    fn wire_dialect(&self) -> WireDialect {
+    fn wire_dialect(&self) -> Dialect {
         match self.dialect {
-            SqlDialect::Pg => WireDialect::Pg,
-            SqlDialect::MySql => WireDialect::MySql,
+            SqlDialect::Pg => Dialect::Pg,
+            SqlDialect::MySql => Dialect::Mysql,
         }
     }
 
@@ -214,7 +240,7 @@ impl GatewaySession {
                     "current transaction is aborted, commands ignored until end of transaction block",
                 ))
             } else {
-                self.execute_stmt(stmt, params, param_types)
+                self.execute_stmt(stmt, &script.module, params, param_types)
             };
             match result {
                 Ok(output) => outputs.push(output),
@@ -232,6 +258,7 @@ impl GatewaySession {
     fn execute_stmt(
         &mut self,
         stmt: &Stmt,
+        module: &Module,
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
@@ -240,6 +267,7 @@ impl GatewaySession {
                 let (columns, rows) = self.with_catalog_ref(|catalog| {
                     execute_query(
                         query,
+                        module,
                         catalog,
                         params,
                         param_types,
@@ -249,10 +277,10 @@ impl GatewaySession {
                 })?;
                 Ok(Output::Rows(RecordSet { columns, rows }))
             }
-            Stmt::Insert(insert) => self.exec_insert(insert, params, param_types),
-            Stmt::Update(update) => self.exec_update(update, params, param_types),
-            Stmt::Delete(delete) => self.exec_delete(delete, params, param_types),
-            Stmt::CreateTable(create) => self.exec_create_table(create),
+            Stmt::Insert(insert) => self.exec_insert(insert, module, params, param_types),
+            Stmt::Update(update) => self.exec_update(update, module, params, param_types),
+            Stmt::Delete(delete) => self.exec_delete(delete, module, params, param_types),
+            Stmt::CreateTable(create) => self.exec_create_table(create, module),
             Stmt::DropTable { if_exists, names } => {
                 self.with_catalog(|catalog| {
                     for name in names {
@@ -307,7 +335,7 @@ impl GatewaySession {
             Stmt::Set { name, value } => {
                 let rendered = match value {
                     Some(expr) => {
-                        let v = eval_expr(expr, &[], &[], params, &self.cancel)?;
+                        let v = eval_expr(module, *expr, &[], &[], params, &self.cancel)?;
                         value_text(&v)
                     }
                     None => String::new(),
@@ -338,7 +366,7 @@ impl GatewaySession {
         }
     }
 
-    fn exec_create_table(&mut self, create: &CreateTable) -> WireResult<Output> {
+    fn exec_create_table(&mut self, create: &CreateTable, module: &Module) -> WireResult<Output> {
         let key = create.name.to_ascii_lowercase();
         self.with_catalog(|catalog| {
             if catalog.contains_key(&key) {
@@ -352,7 +380,7 @@ impl GatewaySession {
             }
             let mut columns = Vec::with_capacity(create.columns.len());
             let mut seen = HashSet::new();
-            for (index, def) in create.columns.iter().enumerate() {
+            for def in create.columns.iter() {
                 if !seen.insert(def.name.to_ascii_lowercase()) {
                     return Err(SqlError::new("42701", format!(
                         "column \"{}\" specified more than once",
@@ -362,18 +390,17 @@ impl GatewaySession {
                 let default = match &def.default {
                     None => None,
                     Some(expr) => {
-                        let value = eval_expr(expr, &[], &[], &[], &AtomicBool::new(false))?;
-                        Some(coerce_value(value, value_type_to_coltype(def.ty), &def.name)?)
+                        let value = eval_expr(module, *expr, &[], &[], &[], &AtomicBool::new(false))?;
+                        Some(coerce_value(value, coltype_from_ir_type(&def.ty)?, &def.name)?)
                     }
                 };
                 columns.push(Column {
                     name: def.name.clone(),
-                    ty: value_type_to_coltype(def.ty),
+                    ty: coltype_from_ir_type(&def.ty)?,
                     nullable: def.nullable,
                     default,
                     auto_increment: def.auto_increment,
                 });
-                let _ = index;
             }
             if columns.is_empty() {
                 return Err(SqlError::new(
@@ -421,6 +448,7 @@ impl GatewaySession {
     fn exec_insert(
         &mut self,
         insert: &Insert,
+        module: &Module,
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
@@ -463,6 +491,7 @@ impl GatewaySession {
             } else if let Some(query) = &insert.source {
                 let (_, rows) = execute_query(
                     query,
+                    module,
                     catalog,
                     params,
                     param_types,
@@ -484,18 +513,20 @@ impl GatewaySession {
                     }
                     let mut evaluated = Vec::with_capacity(row.len());
                     for (value_expr, &col_idx) in row.iter().zip(&target_columns) {
-                        let value = match value_expr {
-                            Expr::Default => column_defs[col_idx]
+                        let value = if is_default_literal(module, *value_expr) {
+                            column_defs[col_idx]
                                 .default
                                 .clone()
-                                .unwrap_or(SqlValue::Null),
-                            _ => eval_expr(
-                                value_expr,
+                                .unwrap_or(SqlValue::Null)
+                        } else {
+                            eval_expr(
+                                module,
+                                *value_expr,
                                 &[],
                                 &[],
                                 params,
                                 &AtomicBool::new(false),
-                            )?,
+                            )?
                         };
                         evaluated.push(value);
                     }
@@ -551,6 +582,7 @@ impl GatewaySession {
             } else {
                 let schema = table.schema(None);
                 Some(project_returning(
+                    module,
                     &insert.returning,
                     &schema,
                     &new_rows,
@@ -575,6 +607,7 @@ impl GatewaySession {
     fn exec_update(
         &mut self,
         update: &Update,
+        module: &Module,
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
@@ -595,7 +628,8 @@ impl GatewaySession {
                 let matched = match &update.filter {
                     None => true,
                     Some(filter) => truthy(&eval_expr(
-                        filter,
+                        module,
+                        *filter,
                         &schema,
                         row,
                         params,
@@ -607,12 +641,13 @@ impl GatewaySession {
                 }
                 let mut new_row = row.clone();
                 for ((_, expr), &col_idx) in update.assignments.iter().zip(&assignment_indices) {
-                    let value = match expr {
-                        Expr::Default => table.columns[col_idx]
+                    let value = if is_default_literal(module, *expr) {
+                        table.columns[col_idx]
                             .default
                             .clone()
-                            .unwrap_or(SqlValue::Null),
-                        _ => eval_expr(expr, &schema, row, params, &AtomicBool::new(false))?,
+                            .unwrap_or(SqlValue::Null)
+                    } else {
+                        eval_expr(module, *expr, &schema, row, params, &AtomicBool::new(false))?
                     };
                     let column = &table.columns[col_idx];
                     let value = coerce_value(value, column.ty, &column.name)?;
@@ -637,6 +672,7 @@ impl GatewaySession {
                 None
             } else {
                 Some(project_returning(
+                    module,
                     &update.returning,
                     &schema,
                     &returned_rows,
@@ -659,6 +695,7 @@ impl GatewaySession {
     fn exec_delete(
         &mut self,
         delete: &Delete,
+        module: &Module,
         params: &[SqlValue],
         param_types: &[ColType],
     ) -> WireResult<Output> {
@@ -674,7 +711,8 @@ impl GatewaySession {
                 let matched = match &delete.filter {
                     None => true,
                     Some(filter) => truthy(&eval_expr(
-                        filter,
+                        module,
+                        *filter,
                         &schema,
                         row,
                         params,
@@ -692,6 +730,7 @@ impl GatewaySession {
                 None
             } else {
                 Some(project_returning(
+                    module,
                     &delete.returning,
                     &schema,
                     &removed,
@@ -772,7 +811,7 @@ impl WireSession for GatewaySession {
             ));
         }
         let param_types = self.infer_param_types(&script, hint)?;
-        let result_columns = self.describe_prepared(&script.statements[0], &param_types)?;
+        let result_columns = self.describe_prepared(&script, &script.statements[0], &param_types)?;
         let meta = PrepareMeta {
             param_types,
             result_columns,
@@ -843,76 +882,40 @@ impl GatewaySession {
             types[i] = *ty;
             from_hint[i] = true;
         }
-        for stmt in &script.statements {
-            self.walk_stmt_for_param_types(stmt, &mut types, &from_hint)?;
+        for op in &script.module.ops {
+            if op.name != "std.cast" {
+                continue;
+            }
+            let Some(operand) = op.operands.first().copied() else {
+                continue;
+            };
+            let Some(index) = literal_param_index(&script.module, operand) else {
+                continue;
+            };
+            if from_hint.get(index).copied().unwrap_or(false) {
+                continue;
+            }
+            if let Some(slot) = types.get_mut(index) {
+                let target = op_string_attr(op, "data_type")
+                    .or_else(|| op_string_attr(op, "target_type"))
+                    .unwrap_or("TEXT");
+                if let Ok(ty) = coltype_from_type_name(target) {
+                    *slot = ty;
+                }
+            }
         }
         Ok(types)
     }
 
-    fn walk_stmt_for_param_types(
+    fn describe_prepared(
         &self,
+        script: &Script,
         stmt: &Stmt,
-        types: &mut [ColType],
-        from_hint: &[bool],
-    ) -> WireResult<()> {
-        let mut visit = |expr: &Expr| {
-            visit_param_casts(expr, types, from_hint);
-        };
-        match stmt {
-            Stmt::Query(query) => {
-                for item in &query.items {
-                    if let SelectItem::Expr { expr, .. } = item {
-                        visit(expr);
-                    }
-                }
-                if let Some(filter) = &query.filter {
-                    visit(filter);
-                }
-                for expr in &query.group_by {
-                    visit(expr);
-                }
-                if let Some(having) = &query.having {
-                    visit(having);
-                }
-                for item in &query.order_by {
-                    visit(&item.expr);
-                }
-            }
-            Stmt::Insert(insert) => {
-                for row in &insert.rows {
-                    for expr in row {
-                        visit(expr);
-                    }
-                }
-            }
-            Stmt::Update(update) => {
-                for (_, expr) in &update.assignments {
-                    visit(expr);
-                }
-                if let Some(filter) = &update.filter {
-                    visit(filter);
-                }
-            }
-            Stmt::Delete(delete) => {
-                if let Some(filter) = &delete.filter {
-                    visit(filter);
-                }
-            }
-            Stmt::CreateTable(create) => {
-                for column in &create.columns {
-                    if let Some(default) = &column.default {
-                        visit(default);
-                    }
-                }
-            }
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn describe_prepared(&self, stmt: &Stmt, param_types: &[ColType]) -> WireResult<Vec<ColumnMeta>> {
+        param_types: &[ColType],
+    ) -> WireResult<Vec<ColumnMeta>> {
+        let module = &script.module;
         self.with_catalog_ref(|catalog| match stmt {
-            Stmt::Query(query) => describe_query(query, catalog, param_types),
+            Stmt::Query(query) => describe_query(module, query, catalog, param_types),
             Stmt::Insert(insert) => {
                 let table = catalog.get(&insert.table.to_ascii_lowercase()).ok_or_else(|| {
                     SqlError::undefined_table(format!(
@@ -923,7 +926,12 @@ impl GatewaySession {
                 if insert.returning.is_empty() {
                     Ok(Vec::new())
                 } else {
-                    describe_items(&insert.returning, &table.schema(None), param_types)
+                    describe_items(
+                        module,
+                        &insert.returning,
+                        &table.schema(None),
+                        param_types,
+                    )
                 }
             }
             Stmt::Update(update) => {
@@ -937,6 +945,7 @@ impl GatewaySession {
                     Ok(Vec::new())
                 } else {
                     describe_items(
+                        module,
                         &update.returning,
                         &table.schema(update.alias.as_deref()),
                         param_types,
@@ -954,6 +963,7 @@ impl GatewaySession {
                     Ok(Vec::new())
                 } else {
                     describe_items(
+                        module,
                         &delete.returning,
                         &table.schema(delete.alias.as_deref()),
                         param_types,
@@ -962,68 +972,6 @@ impl GatewaySession {
             }
             _ => Ok(Vec::new()),
         })
-    }
-}
-
-fn visit_param_casts(expr: &Expr, types: &mut [ColType], from_hint: &[bool]) {
-    match expr {
-        Expr::Cast { expr, ty } => {
-            if let Expr::Param(index) = &**expr {
-                if let Some(slot) = types.get_mut(*index) {
-                    if !from_hint.get(*index).copied().unwrap_or(false) {
-                        *slot = value_type_to_coltype(*ty);
-                    }
-                }
-            }
-            visit_param_casts(expr, types, from_hint);
-        }
-        Expr::Unary { expr, .. } => visit_param_casts(expr, types, from_hint),
-        Expr::Binary { left, right, .. } => {
-            visit_param_casts(left, types, from_hint);
-            visit_param_casts(right, types, from_hint);
-        }
-        Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } => {
-            visit_param_casts(expr, types, from_hint)
-        }
-        Expr::Between {
-            expr, low, high, ..
-        } => {
-            visit_param_casts(expr, types, from_hint);
-            visit_param_casts(low, types, from_hint);
-            visit_param_casts(high, types, from_hint);
-        }
-        Expr::InList { expr, items, .. } => {
-            visit_param_casts(expr, types, from_hint);
-            for item in items {
-                visit_param_casts(item, types, from_hint);
-            }
-        }
-        Expr::Like { expr, pattern, .. } => {
-            visit_param_casts(expr, types, from_hint);
-            visit_param_casts(pattern, types, from_hint);
-        }
-        Expr::Func { args, .. } => {
-            for arg in args {
-                visit_param_casts(arg, types, from_hint);
-            }
-        }
-        Expr::Case {
-            operand,
-            whens,
-            else_expr,
-        } => {
-            if let Some(operand) = operand {
-                visit_param_casts(operand, types, from_hint);
-            }
-            for (when, then) in whens {
-                visit_param_casts(when, types, from_hint);
-                visit_param_casts(then, types, from_hint);
-            }
-            if let Some(else_expr) = else_expr {
-                visit_param_casts(else_expr, types, from_hint);
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1037,6 +985,7 @@ fn parse_error_to_sql(err: dendro_parse::ParseError) -> SqlError {
 
 fn execute_query(
     query: &Query,
+    module: &Module,
     catalog: &Catalog,
     params: &[SqlValue],
     param_types: &[ColType],
@@ -1057,10 +1006,9 @@ fn execute_query(
             schema: Vec::new(),
             rows: vec![Vec::new()],
         },
-        Some(table_ref) => eval_table_ref(table_ref, catalog, params, cancel_flag)?,
+        Some(table_ref) => eval_table_ref(module, table_ref, catalog, params, cancel_flag)?,
     };
 
-    // Filter rows first.
     let mut filtered = Vec::with_capacity(relation.rows.len());
     for row in &relation.rows {
         if let Some(flag) = cancel_flag {
@@ -1071,9 +1019,10 @@ fn execute_query(
                 ));
             }
         }
-        let keep = match &query.filter {
+        let keep = match query.filter {
             None => true,
             Some(filter) => truthy(&eval_expr(
+                module,
                 filter,
                 &relation.schema,
                 row,
@@ -1086,34 +1035,31 @@ fn execute_query(
         }
     }
 
-    let output_columns = describe_items(&query.items, &relation.schema, param_types)?;
-    let projections = expand_items(&query.items, &relation.schema, param_types)?;
+    let output_columns = describe_items(module, &query.items, &relation.schema, param_types)?;
+    let projections = expand_items(module, &query.items, &relation.schema, param_types)?;
     let grouped = !query.group_by.is_empty()
         || query.having.is_some()
-        || item_has_aggregate(&query.items)
+        || item_has_aggregate(module, &query.items)
         || query
             .having
-            .as_ref()
-            .is_some_and(expr_has_aggregate);
+            .is_some_and(|having| expr_has_aggregate(module, having));
 
     let mut output: Vec<(Vec<SqlValue>, Vec<SqlValue>)> = Vec::new();
 
     if grouped {
-        let groups = build_groups(&query.group_by, &projections, &relation, params)?;
+        let groups = build_groups(module, &query.group_by, &projections, &relation, params)?;
         for group in groups {
-            if group.is_empty() && query.group_by.is_empty() {
-                // Aggregate over zero rows still produces one row.
-            }
-            if let Some(having) = &query.having {
-                let value = eval_expr_group(having, &relation.schema, &group, params)?;
+            if let Some(having) = query.having {
+                let value = eval_expr_group(module, having, &relation.schema, &group, params)?;
                 if !truthy(&value) {
                     continue;
                 }
             }
             let mut out_row = Vec::with_capacity(projections.len());
             for projection in &projections {
-                let value = eval_expr_group(
-                    &projection.expr,
+                let value = eval_projection_group(
+                    module,
+                    projection,
                     &relation.schema,
                     &group,
                     params,
@@ -1121,6 +1067,7 @@ fn execute_query(
                 out_row.push(normalize_value(&value, projection.ty));
             }
             let order_keys = eval_order_keys_group(
+                module,
                 &query.order_by,
                 &projections,
                 &relation.schema,
@@ -1134,8 +1081,9 @@ fn execute_query(
         for row in filtered {
             let mut out_row = Vec::with_capacity(projections.len());
             for projection in &projections {
-                let value = eval_expr(
-                    &projection.expr,
+                let value = eval_projection_row(
+                    module,
+                    projection,
                     &relation.schema,
                     &row,
                     params,
@@ -1143,27 +1091,30 @@ fn execute_query(
                 )?;
                 out_row.push(normalize_value(&value, projection.ty));
             }
-            let order_keys =
-                eval_order_keys_row(&query.order_by, &projections, &relation.schema, &row, params, &out_row)?;
+            let order_keys = eval_order_keys_row(
+                module,
+                &query.order_by,
+                &projections,
+                &relation.schema,
+                &row,
+                params,
+                &out_row,
+            )?;
             output.push((out_row, order_keys));
         }
     }
 
-    // DISTINCT.
     if query.distinct {
         let mut seen = HashSet::new();
         output.retain(|(row, _)| seen.insert(row_key(row)));
     }
 
-    // ORDER BY.
     if !query.order_by.is_empty() {
         let directions: Vec<(bool, bool)> = query
             .order_by
             .iter()
             .map(|item| {
-                let nulls_first = item
-                    .nulls_first
-                    .unwrap_or_else(|| item.desc); // PG default: NULLs are large
+                let nulls_first = item.nulls_first.unwrap_or(item.desc);
                 (item.desc, nulls_first)
             })
             .collect();
@@ -1180,18 +1131,17 @@ fn execute_query(
         });
     }
 
-    // LIMIT / OFFSET.
-    let offset = match &query.offset {
+    let offset = match query.offset {
         None => 0usize,
         Some(expr) => {
-            let value = eval_expr(expr, &[], &[], params, &AtomicBool::new(false))?;
+            let value = eval_expr(module, expr, &[], &[], params, &AtomicBool::new(false))?;
             non_negative_usize(&value, "OFFSET")?
         }
     };
-    let limit = match &query.limit {
+    let limit = match query.limit {
         None => None,
         Some(expr) => {
-            let value = eval_expr(expr, &[], &[], params, &AtomicBool::new(false))?;
+            let value = eval_expr(module, expr, &[], &[], params, &AtomicBool::new(false))?;
             Some(non_negative_usize(&value, "LIMIT")?)
         }
     };
@@ -1201,27 +1151,24 @@ fn execute_query(
         .take(limit.unwrap_or(usize::MAX))
         .map(|(row, _)| row)
         .collect();
-    Ok((
-        output_columns
-            .into_iter()
-            .map(|p| ColumnMeta {
-                name: p.name,
-                ty: p.ty,
-            })
-            .collect(),
-        rows,
-    ))
+    Ok((output_columns, rows))
 }
 
+#[derive(Clone, Debug)]
+enum ProjectionSource {
+    Ir(Expr),
+    Column { table: Option<String>, name: String },
+}
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 struct Projection {
     name: String,
-    expr: Expr,
+    source: ProjectionSource,
     ty: ColType,
 }
 
 fn expand_items(
+    module: &Module,
     items: &[SelectItem],
     schema: &[ColBinding],
     param_types: &[ColType],
@@ -1244,7 +1191,7 @@ fn expand_items(
                     matched = true;
                     out.push(Projection {
                         name: binding.name.clone(),
-                        expr: Expr::Column {
+                        source: ProjectionSource::Column {
                             table: binding.table.clone(),
                             name: binding.name.clone(),
                         },
@@ -1261,13 +1208,13 @@ fn expand_items(
                 }
             }
             SelectItem::Expr { expr, alias } => {
-                let ty = infer_expr_type(expr, schema, param_types)?;
+                let ty = infer_expr_type(module, *expr, schema, param_types)?;
                 let name = alias
                     .clone()
-                    .unwrap_or_else(|| default_column_name(expr, schema));
+                    .unwrap_or_else(|| default_column_name(module, *expr, schema));
                 out.push(Projection {
                     name,
-                    expr: expr.clone(),
+                    source: ProjectionSource::Ir(*expr),
                     ty,
                 });
             }
@@ -1277,6 +1224,7 @@ fn expand_items(
 }
 
 fn describe_items(
+    module: &Module,
     items: &[SelectItem],
     schema: &[ColBinding],
     param_types: &[ColType],
@@ -1312,10 +1260,10 @@ fn describe_items(
                 }
             }
             SelectItem::Expr { expr, alias } => {
-                let ty = infer_expr_type(expr, schema, param_types)?;
+                let ty = infer_expr_type(module, *expr, schema, param_types)?;
                 let name = alias
                     .clone()
-                    .unwrap_or_else(|| default_column_name(expr, schema));
+                    .unwrap_or_else(|| default_column_name(module, *expr, schema));
                 out.push(ColumnMeta { name, ty });
             }
         }
@@ -1324,6 +1272,7 @@ fn describe_items(
 }
 
 fn describe_query(
+    module: &Module,
     query: &Query,
     catalog: &Catalog,
     param_types: &[ColType],
@@ -1332,7 +1281,7 @@ fn describe_query(
         None => Vec::new(),
         Some(table_ref) => table_ref_schema(table_ref, catalog)?,
     };
-    describe_items(&query.items, &schema, param_types)
+    describe_items(module, &query.items, &schema, param_types)
 }
 
 fn table_ref_schema(table_ref: &TableRef, catalog: &Catalog) -> WireResult<Vec<ColBinding>> {
@@ -1352,11 +1301,14 @@ fn table_ref_schema(table_ref: &TableRef, catalog: &Catalog) -> WireResult<Vec<C
 }
 
 fn eval_table_ref(
+    module: &Module,
     table_ref: &TableRef,
     catalog: &Catalog,
     params: &[SqlValue],
     cancel: Option<&AtomicBool>,
 ) -> WireResult<Relation> {
+    let dummy_cancel = AtomicBool::new(false);
+    let cancel_ref = cancel.unwrap_or(&dummy_cancel);
     match table_ref {
         TableRef::Table { name, alias } => {
             let table = catalog.get(&name.to_ascii_lowercase()).ok_or_else(|| {
@@ -1373,8 +1325,8 @@ fn eval_table_ref(
             kind,
             on,
         } => {
-            let left_relation = eval_table_ref(left, catalog, params, cancel)?;
-            let right_relation = eval_table_ref(right, catalog, params, cancel)?;
+            let left_relation = eval_table_ref(module, left, catalog, params, cancel)?;
+            let right_relation = eval_table_ref(module, right, catalog, params, cancel)?;
             let mut schema = left_relation.schema.clone();
             schema.extend(right_relation.schema.clone());
             let null_left = vec![SqlValue::Null; left_relation.schema.len()];
@@ -1389,11 +1341,12 @@ fn eval_table_ref(
                     let passes = match on {
                         None => true,
                         Some(expr) => truthy(&eval_expr(
-                            expr,
+                            module,
+                            *expr,
                             &schema,
                             &combined,
                             params,
-                            cancel.unwrap_or(&AtomicBool::new(false)),
+                            cancel_ref,
                         )?),
                     };
                     if passes {
@@ -1423,6 +1376,7 @@ fn eval_table_ref(
 }
 
 fn project_returning(
+    module: &Module,
     items: &[SelectItem],
     schema: &[ColBinding],
     rows: &[Vec<SqlValue>],
@@ -1430,8 +1384,8 @@ fn project_returning(
     param_types: &[ColType],
     cancel: &AtomicBool,
 ) -> WireResult<(Vec<ColumnMeta>, Vec<Vec<SqlValue>>)> {
-    let columns = describe_items(items, schema, param_types)?;
-    let projections = expand_items(items, schema, param_types)?;
+    let columns = describe_items(module, items, schema, param_types)?;
+    let projections = expand_items(module, items, schema, param_types)?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         if cancel.load(AtomicOrdering::Acquire) {
@@ -1442,7 +1396,7 @@ fn project_returning(
         }
         let mut out_row = Vec::with_capacity(projections.len());
         for projection in &projections {
-            let value = eval_expr(&projection.expr, schema, row, params, cancel)?;
+            let value = eval_projection_row(module, projection, schema, row, params, cancel)?;
             out_row.push(normalize_value(&value, projection.ty));
         }
         out.push(out_row);
@@ -1450,7 +1404,44 @@ fn project_returning(
     Ok((columns, out))
 }
 
+fn eval_projection_row(
+    module: &Module,
+    projection: &Projection,
+    schema: &[ColBinding],
+    row: &[SqlValue],
+    params: &[SqlValue],
+    cancel: &AtomicBool,
+) -> WireResult<SqlValue> {
+    match &projection.source {
+        ProjectionSource::Ir(expr) => eval_expr(module, *expr, schema, row, params, cancel),
+        ProjectionSource::Column { table, name } => {
+            let (idx, _) = resolve_column(schema, table.as_deref(), name)?;
+            Ok(row.get(idx).cloned().unwrap_or(SqlValue::Null))
+        }
+    }
+}
+
+fn eval_projection_group(
+    module: &Module,
+    projection: &Projection,
+    schema: &[ColBinding],
+    rows: &[Vec<SqlValue>],
+    params: &[SqlValue],
+) -> WireResult<SqlValue> {
+    match &projection.source {
+        ProjectionSource::Ir(expr) => eval_expr_group(module, *expr, schema, rows, params),
+        ProjectionSource::Column { table, name } => {
+            let (idx, _) = resolve_column(schema, table.as_deref(), name)?;
+            Ok(rows
+                .first()
+                .and_then(|row| row.get(idx).cloned())
+                .unwrap_or(SqlValue::Null))
+        }
+    }
+}
+
 fn build_groups(
+    module: &Module,
     group_by: &[Expr],
     projections: &[Projection],
     relation: &Relation,
@@ -1464,21 +1455,28 @@ fn build_groups(
     for row in &relation.rows {
         let mut key_values = Vec::with_capacity(group_by.len());
         for expr in group_by {
-            let actual = match expr {
-                Expr::Position(pos) => projections
+            let value = if let Some(pos) = position_literal(module, *expr) {
+                let projection = projections
                     .get(pos.saturating_sub(1))
-                    .ok_or_else(|| SqlError::new("42P10", "GROUP BY position out of range"))?
-                    .expr
-                    .clone(),
-                other => other.clone(),
+                    .ok_or_else(|| SqlError::new("42P10", "GROUP BY position out of range"))?;
+                eval_projection_row(
+                    module,
+                    projection,
+                    &relation.schema,
+                    row,
+                    params,
+                    &AtomicBool::new(false),
+                )?
+            } else {
+                eval_expr(
+                    module,
+                    *expr,
+                    &relation.schema,
+                    row,
+                    params,
+                    &AtomicBool::new(false),
+                )?
             };
-            let value = eval_expr(
-                &actual,
-                &relation.schema,
-                row,
-                params,
-                &AtomicBool::new(false),
-            )?;
             key_values.push(value);
         }
         let key = row_key(&key_values);
@@ -1492,41 +1490,25 @@ fn build_groups(
     Ok(groups)
 }
 
-fn item_has_aggregate(items: &[SelectItem]) -> bool {
+fn item_has_aggregate(module: &Module, items: &[SelectItem]) -> bool {
     items.iter().any(|item| match item {
         SelectItem::Wildcard { .. } => false,
-        SelectItem::Expr { expr, .. } => expr_has_aggregate(expr),
+        SelectItem::Expr { expr, .. } => expr_has_aggregate(module, *expr),
     })
 }
 
-fn expr_has_aggregate(expr: &Expr) -> bool {
-    match expr {
-        Expr::Func { name, args, .. } => is_aggregate(name) || args.iter().any(expr_has_aggregate),
-        Expr::Unary { expr, .. } | Expr::Cast { expr, .. } => expr_has_aggregate(expr),
-        Expr::Binary { left, right, .. } => expr_has_aggregate(left) || expr_has_aggregate(right),
-        Expr::IsNull { expr, .. } | Expr::IsTruth { expr, .. } => expr_has_aggregate(expr),
-        Expr::Between {
-            expr, low, high, ..
-        } => expr_has_aggregate(expr) || expr_has_aggregate(low) || expr_has_aggregate(high),
-        Expr::InList { expr, items, .. } => {
-            expr_has_aggregate(expr) || items.iter().any(expr_has_aggregate)
-        }
-        Expr::Like { expr, pattern, .. } => {
-            expr_has_aggregate(expr) || expr_has_aggregate(pattern)
-        }
-        Expr::Case {
-            operand,
-            whens,
-            else_expr,
-        } => {
-            operand.as_ref().is_some_and(|e| expr_has_aggregate(e))
-                || whens
-                    .iter()
-                    .any(|(w, t)| expr_has_aggregate(w) || expr_has_aggregate(t))
-                || else_expr.as_ref().is_some_and(|e| expr_has_aggregate(e))
-        }
-        _ => false,
+fn expr_has_aggregate(module: &Module, expr: Expr) -> bool {
+    let Ok(op) = defining_op(module, expr) else {
+        return false;
+    };
+    if op.name == "std.function"
+        && op_string_attr(op, "name").is_some_and(|name| is_aggregate(name))
+    {
+        return true;
     }
+    op.operands
+        .iter()
+        .any(|operand| expr_has_aggregate(module, *operand))
 }
 
 fn is_aggregate(name: &str) -> bool {
@@ -1537,152 +1519,53 @@ fn is_aggregate(name: &str) -> bool {
 }
 
 fn eval_expr_group(
-    expr: &Expr,
+    module: &Module,
+    expr: Expr,
     schema: &[ColBinding],
     rows: &[Vec<SqlValue>],
     params: &[SqlValue],
 ) -> WireResult<SqlValue> {
-    match expr {
-        Expr::Func {
-            name,
-            args,
-            distinct,
-            star,
-        } if is_aggregate(name) => {
-            eval_aggregate(name, args, *distinct, *star, schema, rows, params)
-        }
-        Expr::Unary { op, expr } => {
-            let value = eval_expr_group(expr, schema, rows, params)?;
-            eval_unary(*op, value)
-        }
-        Expr::Binary { op, left, right } => {
-            let l = eval_expr_group(left, schema, rows, params)?;
-            let r = eval_expr_group(right, schema, rows, params)?;
-            eval_binary(*op, l, r)
-        }
-        Expr::IsNull { expr, negated } => {
-            let value = eval_expr_group(expr, schema, rows, params)?;
-            Ok(SqlValue::Bool(value.is_null() != *negated))
-        }
-        Expr::IsTruth {
-            expr,
-            negated,
-            value,
-        } => {
-            let v = eval_expr_group(expr, schema, rows, params)?;
-            let result = match value {
-                Some(true) => truthy(&v),
-                Some(false) => matches!(v, SqlValue::Bool(false))
-                    || matches!(v, SqlValue::Int32(0))
-                    || matches!(v, SqlValue::Int64(0)),
-                None => v.is_null(),
-            };
-            Ok(SqlValue::Bool(result != *negated))
-        }
-        Expr::Between {
-            expr,
-            low,
-            high,
-            negated,
-        } => {
-            let value = eval_expr_group(expr, schema, rows, params)?;
-            let low = eval_expr_group(low, schema, rows, params)?;
-            let high = eval_expr_group(high, schema, rows, params)?;
-            eval_between(value, low, high, *negated)
-        }
-        Expr::InList {
-            expr,
-            items,
-            negated,
-        } => {
-            let value = eval_expr_group(expr, schema, rows, params)?;
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                values.push(eval_expr_group(item, schema, rows, params)?);
-            }
-            eval_in_list(value, &values, *negated)
-        }
-        Expr::Like {
-            expr,
-            pattern,
-            negated,
-            escape,
-            case_insensitive,
-        } => {
-            let value = eval_expr_group(expr, schema, rows, params)?;
-            let pattern = eval_expr_group(pattern, schema, rows, params)?;
-            eval_like(value, pattern, *negated, *escape, *case_insensitive)
-        }
-        Expr::Cast { expr, ty } => {
-            let value = eval_expr_group(expr, schema, rows, params)?;
-            cast_value(value, *ty)
-        }
-        Expr::Case {
-            operand,
-            whens,
-            else_expr,
-        } => {
-            let operand_value = match operand {
-                Some(operand) => Some(eval_expr_group(operand, schema, rows, params)?),
-                None => None,
-            };
-            for (when, then) in whens {
-                let matched = match &operand_value {
-                    Some(value) => {
-                        let candidate = eval_expr_group(when, schema, rows, params)?;
-                        matches!(
-                            eval_binary(BinOp::Eq, value.clone(), candidate)?,
-                            SqlValue::Bool(true)
-                        )
-                    }
-                    None => truthy(&eval_expr_group(when, schema, rows, params)?),
-                };
-                if matched {
-                    return eval_expr_group(then, schema, rows, params);
-                }
-            }
-            match else_expr {
-                Some(else_expr) => eval_expr_group(else_expr, schema, rows, params),
-                None => Ok(SqlValue::Null),
-            }
-        }
-        Expr::Func { name, args, .. } => {
-            let mut values = Vec::with_capacity(args.len());
-            for arg in args {
-                values.push(eval_expr_group(arg, schema, rows, params)?);
-            }
-            eval_scalar_function(name, values)
-        }
-        other => {
-            if let Some(row) = rows.first() {
-                eval_expr(other, schema, row, params, &AtomicBool::new(false))
-            } else {
-                let empty = vec![SqlValue::Null; schema.len()];
-                eval_expr(other, schema, &empty, params, &AtomicBool::new(false))
-            }
+    let op = defining_op(module, expr)?;
+    if op.name == "std.function" {
+        let name = op_string_attr(op, "name").unwrap_or("");
+        if is_aggregate(name) {
+            return eval_aggregate(module, op, schema, rows, params);
         }
     }
+    if matches!(op.name.as_str(), "std.literal" | "std.bool_literal" | "std.field") {
+        let empty = vec![SqlValue::Null; schema.len()];
+        let row = rows.first().map(|row| row.as_slice()).unwrap_or(&empty);
+        return eval_expr(module, expr, schema, row, params, &AtomicBool::new(false));
+    }
+    let mut values = Vec::with_capacity(op.operands.len());
+    for operand in &op.operands {
+        values.push(eval_expr_group(module, *operand, schema, rows, params)?);
+    }
+    apply_op(module, op, values)
 }
 
 fn eval_aggregate(
-    name: &str,
-    args: &[Expr],
-    distinct: bool,
-    star: bool,
+    module: &Module,
+    op: &Operation,
     schema: &[ColBinding],
     rows: &[Vec<SqlValue>],
     params: &[SqlValue],
 ) -> WireResult<SqlValue> {
+    let name = op_string_attr(op, "name").unwrap_or("");
     let lower = name.to_ascii_lowercase();
+    let distinct = op_string_attr(op, "duplicate_treatment") == Some("distinct");
+    let star = op_string_attr(op, "args.0.kind") == Some("wildcard");
+    let args = &op.operands;
     if lower == "count" && (star || args.is_empty()) {
         return Ok(SqlValue::Int64(rows.len() as i64));
     }
     let arg = args
         .first()
+        .copied()
         .ok_or_else(|| SqlError::new("42809", format!("{name}() requires an argument")))?;
     let mut values = Vec::new();
     for row in rows {
-        let value = eval_expr(arg, schema, row, params, &AtomicBool::new(false))?;
+        let value = eval_expr(module, arg, schema, row, params, &AtomicBool::new(false))?;
         if !value.is_null() {
             values.push(value);
         }
@@ -1756,6 +1639,7 @@ fn eval_aggregate(
 }
 
 fn eval_order_keys_row(
+    module: &Module,
     order_by: &[OrderItem],
     projections: &[Projection],
     schema: &[ColBinding],
@@ -1765,22 +1649,36 @@ fn eval_order_keys_row(
 ) -> WireResult<Vec<SqlValue>> {
     let mut keys = Vec::with_capacity(order_by.len());
     for item in order_by {
-        let value = match &item.expr {
-            Expr::Position(pos) => out_row
+        let value = if let Some(pos) = position_literal(module, item.expr) {
+            out_row
                 .get(pos.saturating_sub(1))
                 .cloned()
-                .ok_or_else(|| SqlError::new("42P10", "ORDER BY position out of range"))?,
-            Expr::Column { table: None, name } => {
-                if let Some(index) = projections
-                    .iter()
-                    .position(|p| p.name.eq_ignore_ascii_case(name))
-                {
-                    out_row[index].clone()
-                } else {
-                    eval_expr(&item.expr, schema, row, params, &AtomicBool::new(false))?
-                }
+                .ok_or_else(|| SqlError::new("42P10", "ORDER BY position out of range"))?
+        } else if let Some(name) = single_field_name(module, item.expr) {
+            if let Some(index) = projections
+                .iter()
+                .position(|projection| projection.name.eq_ignore_ascii_case(&name))
+            {
+                out_row[index].clone()
+            } else {
+                eval_expr(
+                    module,
+                    item.expr,
+                    schema,
+                    row,
+                    params,
+                    &AtomicBool::new(false),
+                )?
             }
-            other => eval_expr(other, schema, row, params, &AtomicBool::new(false))?,
+        } else {
+            eval_expr(
+                module,
+                item.expr,
+                schema,
+                row,
+                params,
+                &AtomicBool::new(false),
+            )?
         };
         keys.push(value);
     }
@@ -1788,6 +1686,7 @@ fn eval_order_keys_row(
 }
 
 fn eval_order_keys_group(
+    module: &Module,
     order_by: &[OrderItem],
     projections: &[Projection],
     schema: &[ColBinding],
@@ -1797,22 +1696,22 @@ fn eval_order_keys_group(
 ) -> WireResult<Vec<SqlValue>> {
     let mut keys = Vec::with_capacity(order_by.len());
     for item in order_by {
-        let value = match &item.expr {
-            Expr::Position(pos) => out_row
+        let value = if let Some(pos) = position_literal(module, item.expr) {
+            out_row
                 .get(pos.saturating_sub(1))
                 .cloned()
-                .ok_or_else(|| SqlError::new("42P10", "ORDER BY position out of range"))?,
-            Expr::Column { table: None, name } => {
-                if let Some(index) = projections
-                    .iter()
-                    .position(|p| p.name.eq_ignore_ascii_case(name))
-                {
-                    out_row[index].clone()
-                } else {
-                    eval_expr_group(&item.expr, schema, group, params)?
-                }
+                .ok_or_else(|| SqlError::new("42P10", "ORDER BY position out of range"))?
+        } else if let Some(name) = single_field_name(module, item.expr) {
+            if let Some(index) = projections
+                .iter()
+                .position(|projection| projection.name.eq_ignore_ascii_case(&name))
+            {
+                out_row[index].clone()
+            } else {
+                eval_expr_group(module, item.expr, schema, group, params)?
             }
-            other => eval_expr_group(other, schema, group, params)?,
+        } else {
+            eval_expr_group(module, item.expr, schema, group, params)?
         };
         keys.push(value);
     }
@@ -1820,11 +1719,295 @@ fn eval_order_keys_group(
 }
 
 // ---------------------------------------------------------------------------
-// Expression evaluation
+// Expression evaluation (IR op interpreter)
 // ---------------------------------------------------------------------------
 
+fn defining_op<'a>(module: &'a Module, value: Expr) -> WireResult<&'a Operation> {
+    let entry = module
+        .values
+        .get(value.0 as usize)
+        .ok_or_else(|| SqlError::internal("expression value out of range"))?;
+    match entry.def {
+        ValueDef::Op { op, .. } => module
+            .ops
+            .get(op.0 as usize)
+            .ok_or_else(|| SqlError::internal("expression op out of range")),
+        ValueDef::BlockArg { .. } => Err(SqlError::internal(
+            "relation block argument is not a scalar expression",
+        )),
+    }
+}
+
+fn op_string_attr<'a>(op: &'a Operation, key: &str) -> Option<&'a str> {
+    match op.attrs.get(key) {
+        Some(Attr::Str(value)) => Some(value.as_str()),
+        _ => None,
+    }
+}
+
+fn op_bool_attr(op: &Operation, key: &str) -> Option<bool> {
+    match op.attrs.get(key) {
+        Some(Attr::Bool(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+fn op_int_attr(op: &Operation, key: &str) -> Option<i64> {
+    match op.attrs.get(key) {
+        Some(Attr::Int(value)) => Some(*value),
+        _ => None,
+    }
+}
+
+fn literal_attrs(module: &Module, value: Expr) -> Option<(String, String)> {
+    let op = defining_op(module, value).ok()?;
+    if op.name != "std.literal" {
+        return None;
+    }
+    let kind = op_string_attr(op, "kind")?.to_string();
+    let value = op_string_attr(op, "value").unwrap_or("").to_string();
+    Some((kind, value))
+}
+
+fn literal_param_index(module: &Module, value: Expr) -> Option<usize> {
+    let (kind, raw) = literal_attrs(module, value)?;
+    if kind != "param" {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+fn is_default_literal(module: &Module, value: Expr) -> bool {
+    literal_attrs(module, value)
+        .is_some_and(|(kind, _)| kind == "default")
+}
+
+fn position_literal(module: &Module, value: Expr) -> Option<usize> {
+    let (kind, raw) = literal_attrs(module, value)?;
+    if kind != "position" {
+        return None;
+    }
+    raw.parse().ok()
+}
+
+fn field_parts(module: &Module, value: Expr) -> Option<Vec<String>> {
+    let op = defining_op(module, value).ok()?;
+    if op.name != "std.field" {
+        return None;
+    }
+    let len = op_int_attr(op, "part_len")? as usize;
+    let mut parts = Vec::with_capacity(len);
+    for index in 0..len {
+        parts.push(op_string_attr(op, &format!("part.{index}.value"))?.to_string());
+    }
+    if parts.is_empty() {
+        op_string_attr(op, "name").map(|name| vec![name.to_string()])
+    } else {
+        Some(parts)
+    }
+}
+
+fn single_field_name(module: &Module, value: Expr) -> Option<String> {
+    let parts = field_parts(module, value)?;
+    if parts.len() == 1 {
+        Some(parts[0].clone())
+    } else {
+        None
+    }
+}
+
+fn decode_hex(hex: &str) -> WireResult<Vec<u8>> {
+    if hex.len() % 2 != 0 {
+        return Err(SqlError::invalid_text("odd-length hex literal"));
+    }
+    let bytes = hex.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() / 2);
+    for pair in bytes.chunks(2) {
+        let s = std::str::from_utf8(pair)
+            .map_err(|_| SqlError::invalid_text("invalid hex literal"))?;
+        let byte = u8::from_str_radix(s, 16)
+            .map_err(|_| SqlError::invalid_text("invalid hex literal"))?;
+        out.push(byte);
+    }
+    Ok(out)
+}
+
+fn apply_op(
+    _module: &Module,
+    op: &Operation,
+    values: Vec<SqlValue>,
+) -> WireResult<SqlValue> {
+    let expect = |count: usize| -> WireResult<()> {
+        if values.len() != count {
+            return Err(SqlError::internal(format!(
+                "IR op {} expected {} operands, got {}",
+                op.name,
+                count,
+                values.len()
+            )));
+        }
+        Ok(())
+    };
+    match op.name.as_str() {
+        "std.compare" => {
+            expect(2)?;
+            let op_name = op_string_attr(op, "op").unwrap_or("=");
+            let bin = match op_name.to_ascii_uppercase().as_str() {
+                "=" | "EQ" => BinOp::Eq,
+                "<>" | "!=" | "NE" => BinOp::Ne,
+                "<" | "LT" => BinOp::Lt,
+                "<=" | "LE" => BinOp::Le,
+                ">" | "GT" => BinOp::Gt,
+                ">=" | "GE" => BinOp::Ge,
+                "IS NOT DISTINCT FROM" | "<=>" => BinOp::NullSafeEq,
+                other => {
+                    return Err(SqlError::not_supported(format!(
+                        "comparison operator {other}"
+                    )))
+                }
+            };
+            eval_binary(bin, values[0].clone(), values[1].clone())
+        }
+        "std.logic" => {
+            expect(2)?;
+            let op_name = op_string_attr(op, "op").unwrap_or("AND");
+            let bin = match op_name.to_ascii_uppercase().as_str() {
+                "AND" => BinOp::And,
+                "OR" => BinOp::Or,
+                other => return Err(SqlError::not_supported(format!("logic operator {other}"))),
+            };
+            eval_binary(bin, values[0].clone(), values[1].clone())
+        }
+        "std.arith" => {
+            expect(2)?;
+            let op_name = op_string_attr(op, "op").unwrap_or("+");
+            let bin = match op_name {
+                "+" => BinOp::Add,
+                "-" => BinOp::Sub,
+                "*" => BinOp::Mul,
+                "/" => BinOp::Div,
+                "%" => BinOp::Mod,
+                other => return Err(SqlError::not_supported(format!("arithmetic operator {other}"))),
+            };
+            eval_binary(bin, values[0].clone(), values[1].clone())
+        }
+        "std.concat" => {
+            expect(2)?;
+            eval_binary(BinOp::Concat, values[0].clone(), values[1].clone())
+        }
+        "std.neg" | "std.pos" | "std.not" => {
+            expect(1)?;
+            let unary = match op.name.as_str() {
+                "std.neg" => UnaryOp::Neg,
+                "std.pos" => UnaryOp::Pos,
+                _ => UnaryOp::Not,
+            };
+            eval_unary(unary, values[0].clone())
+        }
+        "std.is_null" => {
+            expect(1)?;
+            let negated = op_bool_attr(op, "negated").unwrap_or(false);
+            Ok(SqlValue::Bool(values[0].is_null() != negated))
+        }
+        "std.in_list" => {
+            if values.is_empty() {
+                return Err(SqlError::internal("std.in_list needs an input"));
+            }
+            let negated = op_bool_attr(op, "negated").unwrap_or(false);
+            eval_in_list(values[0].clone(), &values[1..], negated)
+        }
+        "std.between" => {
+            expect(3)?;
+            let negated = op_bool_attr(op, "negated").unwrap_or(false);
+            eval_between(values[0].clone(), values[1].clone(), values[2].clone(), negated)
+        }
+        "std.like" => {
+            expect(2)?;
+            let negated = op_bool_attr(op, "negated").unwrap_or(false);
+            let case_insensitive = op_bool_attr(op, "case_insensitive").unwrap_or(false);
+            let escape = op_string_attr(op, "escape").and_then(|s| s.chars().next());
+            eval_like(
+                values[0].clone(),
+                values[1].clone(),
+                negated,
+                escape,
+                case_insensitive,
+            )
+        }
+        "std.cast" => {
+            expect(1)?;
+            let target = op_string_attr(op, "data_type")
+                .or_else(|| op_string_attr(op, "target_type"))
+                .unwrap_or("TEXT");
+            cast_value(values[0].clone(), target)
+        }
+        "std.case" => {
+            let has_operand = op_bool_attr(op, "operand").unwrap_or(false);
+            let when_count = op_int_attr(op, "when_count").unwrap_or(0).max(0) as usize;
+            let has_else = op_bool_attr(op, "has_else").unwrap_or(false);
+            let mut index = 0usize;
+            let operand_value = if has_operand {
+                index += 1;
+                Some(values.first().cloned().unwrap_or(SqlValue::Null))
+            } else {
+                None
+            };
+            for _ in 0..when_count {
+                let when = values.get(index).cloned().unwrap_or(SqlValue::Null);
+                index += 1;
+                let then = values.get(index).cloned().unwrap_or(SqlValue::Null);
+                index += 1;
+                let matched = match &operand_value {
+                    Some(value) => matches!(
+                        eval_binary(BinOp::Eq, value.clone(), when)?,
+                        SqlValue::Bool(true)
+                    ),
+                    None => truthy(&when),
+                };
+                if matched {
+                    return Ok(then);
+                }
+            }
+            if has_else {
+                Ok(values.get(index).cloned().unwrap_or(SqlValue::Null))
+            } else {
+                Ok(SqlValue::Null)
+            }
+        }
+        "std.function" => {
+            let name = op_string_attr(op, "name")
+                .ok_or_else(|| SqlError::internal("std.function missing name"))?;
+            if name == "__is_truth" {
+                expect(1)?;
+                let negated = op_bool_attr(op, "negated").unwrap_or(false);
+                let result = match op_string_attr(op, "truth").unwrap_or("unknown") {
+                    "true" => truthy(&values[0]),
+                    "false" => {
+                        matches!(values[0], SqlValue::Bool(false))
+                            || matches!(values[0], SqlValue::Int32(0))
+                            || matches!(values[0], SqlValue::Int64(0))
+                    }
+                    _ => values[0].is_null(),
+                };
+                return Ok(SqlValue::Bool(result != negated));
+            }
+            if is_aggregate(name) {
+                return Err(SqlError::new(
+                    "42803",
+                    format!("aggregate function {name} is not allowed here"),
+                ));
+            }
+            eval_scalar_function(name, values)
+        }
+        other => Err(SqlError::internal(format!(
+            "unsupported statement IR expression op {other}"
+        ))),
+    }
+}
+
 fn eval_expr(
-    expr: &Expr,
+    module: &Module,
+    expr: Expr,
     schema: &[ColBinding],
     row: &[SqlValue],
     params: &[SqlValue],
@@ -1836,137 +2019,79 @@ fn eval_expr(
             "canceling statement due to user request",
         ));
     }
-    match expr {
-        Expr::Null | Expr::Default => Ok(SqlValue::Null),
-        Expr::Bool(value) => Ok(SqlValue::Bool(*value)),
-        Expr::Int(value) => {
-            if let Ok(v) = i32::try_from(*value) {
-                Ok(SqlValue::Int32(v))
-            } else {
-                Ok(SqlValue::Int64(*value))
-            }
+    let op = defining_op(module, expr)?;
+    match op.name.as_str() {
+        "std.literal" => {
+            let kind = op_string_attr(op, "kind").unwrap_or("null");
+            let raw = op_string_attr(op, "value").unwrap_or("");
+            Ok(match kind {
+                "null" => SqlValue::Null,
+                "int" => {
+                    let value: i64 = raw
+                        .parse()
+                        .map_err(|_| SqlError::internal(format!("invalid int literal {raw}")))?;
+                    if let Ok(value) = i32::try_from(value) {
+                        SqlValue::Int32(value)
+                    } else {
+                        SqlValue::Int64(value)
+                    }
+                }
+                "float" => SqlValue::Float64(
+                    raw.parse()
+                        .map_err(|_| SqlError::internal(format!("invalid float literal {raw}")))?,
+                ),
+                "text" => SqlValue::Utf8(raw.to_string()),
+                "bytes" => SqlValue::Bytes(decode_hex(raw)?),
+                "param" => {
+                    let index: usize = raw
+                        .parse()
+                        .map_err(|_| SqlError::internal(format!("invalid param index {raw}")))?;
+                    params.get(index).cloned().unwrap_or(SqlValue::Null)
+                }
+                "default" => SqlValue::Null,
+                "position" => {
+                    return Err(SqlError::syntax("positional reference is not valid here"))
+                }
+                other => {
+                    return Err(SqlError::internal(format!(
+                        "unsupported IR literal kind {other}"
+                    )))
+                }
+            })
         }
-        Expr::Float(value) => Ok(SqlValue::Float64(*value)),
-        Expr::Str(value) => Ok(SqlValue::Utf8(value.clone())),
-        Expr::Bytes(value) => Ok(SqlValue::Bytes(value.clone())),
-        Expr::Position(_) => Err(SqlError::new("42601", "positional reference is not valid here")),
-        Expr::Param(index) => Ok(params.get(*index).cloned().unwrap_or(SqlValue::Null)),
-        Expr::Column { table, name } => {
-            let (idx, _) = resolve_column(schema, table.as_deref(), name)?;
+        "std.bool_literal" => Ok(SqlValue::Bool(
+            op_bool_attr(op, "value").unwrap_or(false),
+        )),
+        "std.field" => {
+            let parts = field_parts(module, expr)
+                .ok_or_else(|| SqlError::internal("std.field without parts"))?;
+            let (table, name) = match parts.as_slice() {
+                [name] => (None, name.clone()),
+                [table, name] => (Some(table.as_str()), name.clone()),
+                _ => {
+                    return Err(SqlError::undefined_column(
+                        "schema-qualified column reference is not supported",
+                    ))
+                }
+            };
+            let (idx, _) = resolve_column(schema, table, &name)?;
             Ok(row.get(idx).cloned().unwrap_or(SqlValue::Null))
         }
-        Expr::Unary { op, expr } => {
-            let value = eval_expr(expr, schema, row, params, cancel)?;
-            eval_unary(*op, value)
-        }
-        Expr::Binary { op, left, right } => {
-            let l = eval_expr(left, schema, row, params, cancel)?;
-            let r = eval_expr(right, schema, row, params, cancel)?;
-            eval_binary(*op, l, r)
-        }
-        Expr::IsNull { expr, negated } => {
-            let value = eval_expr(expr, schema, row, params, cancel)?;
-            Ok(SqlValue::Bool(value.is_null() != *negated))
-        }
-        Expr::IsTruth {
-            expr,
-            negated,
-            value,
-        } => {
-            let v = eval_expr(expr, schema, row, params, cancel)?;
-            let result = match value {
-                Some(true) => truthy(&v),
-                Some(false) => matches!(v, SqlValue::Bool(false))
-                    || matches!(v, SqlValue::Int32(0))
-                    || matches!(v, SqlValue::Int64(0)),
-                None => v.is_null(),
-            };
-            Ok(SqlValue::Bool(result != *negated))
-        }
-        Expr::Between {
-            expr,
-            low,
-            high,
-            negated,
-        } => {
-            let value = eval_expr(expr, schema, row, params, cancel)?;
-            let low = eval_expr(low, schema, row, params, cancel)?;
-            let high = eval_expr(high, schema, row, params, cancel)?;
-            eval_between(value, low, high, *negated)
-        }
-        Expr::InList {
-            expr,
-            items,
-            negated,
-        } => {
-            let value = eval_expr(expr, schema, row, params, cancel)?;
-            let mut values = Vec::with_capacity(items.len());
-            for item in items {
-                values.push(eval_expr(item, schema, row, params, cancel)?);
-            }
-            eval_in_list(value, &values, *negated)
-        }
-        Expr::Like {
-            expr,
-            pattern,
-            negated,
-            escape,
-            case_insensitive,
-        } => {
-            let value = eval_expr(expr, schema, row, params, cancel)?;
-            let pattern = eval_expr(pattern, schema, row, params, cancel)?;
-            eval_like(value, pattern, *negated, *escape, *case_insensitive)
-        }
-        Expr::Func {
-            name, args, star, ..
-        } => {
-            if is_aggregate(name) {
-                return Err(SqlError::new(
-                    "42803",
-                    format!("aggregate function {name} is not allowed here"),
-                ));
-            }
-            let mut values = Vec::with_capacity(args.len());
-            for arg in args {
-                values.push(eval_expr(arg, schema, row, params, cancel)?);
-            }
-            if *star {
-                return Err(SqlError::new("42601", "`*` is only valid in COUNT(*)"));
-            }
-            eval_scalar_function(name, values)
-        }
-        Expr::Cast { expr, ty } => {
-            let value = eval_expr(expr, schema, row, params, cancel)?;
-            cast_value(value, *ty)
-        }
-        Expr::Case {
-            operand,
-            whens,
-            else_expr,
-        } => {
-            let operand_value = match operand {
-                Some(operand) => Some(eval_expr(operand, schema, row, params, cancel)?),
-                None => None,
-            };
-            for (when, then) in whens {
-                let matched = match &operand_value {
-                    Some(value) => {
-                        let candidate = eval_expr(when, schema, row, params, cancel)?;
-                        matches!(
-                            eval_binary(BinOp::Eq, value.clone(), candidate)?,
-                            SqlValue::Bool(true)
-                        )
-                    }
-                    None => truthy(&eval_expr(when, schema, row, params, cancel)?),
-                };
-                if matched {
-                    return eval_expr(then, schema, row, params, cancel);
+        _ => {
+            if op.name == "std.function" {
+                let name = op_string_attr(op, "name").unwrap_or("");
+                if is_aggregate(name) {
+                    return Err(SqlError::new(
+                        "42803",
+                        format!("aggregate function {name} is not allowed here"),
+                    ));
                 }
             }
-            match else_expr {
-                Some(else_expr) => eval_expr(else_expr, schema, row, params, cancel),
-                None => Ok(SqlValue::Null),
+            let mut values = Vec::with_capacity(op.operands.len());
+            for operand in &op.operands {
+                values.push(eval_expr(module, *operand, schema, row, params, cancel)?);
             }
+            apply_op(module, op, values)
         }
     }
 }
@@ -2402,106 +2527,131 @@ fn eval_scalar_function(name: &str, args: Vec<SqlValue>) -> WireResult<SqlValue>
 }
 
 fn infer_expr_type(
-    expr: &Expr,
+    module: &Module,
+    expr: Expr,
     schema: &[ColBinding],
     param_types: &[ColType],
 ) -> WireResult<ColType> {
-    Ok(match expr {
-        Expr::Null => ColType::Utf8,
-        Expr::Bool(_) => ColType::Bool,
-        Expr::Int(value) => {
-            if i32::try_from(*value).is_ok() {
-                ColType::Int32
-            } else {
-                ColType::Int64
+    let op = defining_op(module, expr)?;
+    Ok(match op.name.as_str() {
+        "std.literal" => {
+            let kind = op_string_attr(op, "kind").unwrap_or("null");
+            let raw = op_string_attr(op, "value").unwrap_or("");
+            match kind {
+                "int" => {
+                    if raw.parse::<i32>().is_ok() {
+                        ColType::Int32
+                    } else {
+                        ColType::Int64
+                    }
+                }
+                "float" => ColType::Float64,
+                "text" => ColType::Utf8,
+                "bytes" => ColType::Bytes,
+                "param" => raw
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|index| param_types.get(index).copied())
+                    .unwrap_or(ColType::Utf8),
+                _ => ColType::Utf8,
             }
         }
-        Expr::Float(_) => ColType::Float64,
-        Expr::Str(_) => ColType::Utf8,
-        Expr::Bytes(_) => ColType::Bytes,
-        Expr::Default | Expr::Position(_) => ColType::Utf8,
-        Expr::Param(index) => param_types.get(*index).copied().unwrap_or(ColType::Utf8),
-        Expr::Column { table, name } => {
-            let (_, binding) = resolve_column(schema, table.as_deref(), name)?;
+        "std.bool_literal" => ColType::Bool,
+        "std.field" => {
+            let parts = field_parts(module, expr)
+                .ok_or_else(|| SqlError::internal("std.field without parts"))?;
+            let (table, name) = match parts.as_slice() {
+                [name] => (None, name.clone()),
+                [table, name] => (Some(table.as_str()), name.clone()),
+                _ => return Err(SqlError::undefined_column("schema-qualified column")),
+            };
+            let (_, binding) = resolve_column(schema, table, &name)?;
             binding.ty
         }
-        Expr::Unary { op, expr } => match op {
-            UnaryOp::Not => ColType::Bool,
-            _ => infer_expr_type(expr, schema, param_types)?,
-        },
-        Expr::Binary { op, left, right } => match op {
-            BinOp::Eq
-            | BinOp::Ne
-            | BinOp::Lt
-            | BinOp::Le
-            | BinOp::Gt
-            | BinOp::Ge
-            | BinOp::NullSafeEq
-            | BinOp::And
-            | BinOp::Or => ColType::Bool,
-            BinOp::Concat => ColType::Utf8,
-            BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => {
-                let l = infer_expr_type(left, schema, param_types)?;
-                let r = infer_expr_type(right, schema, param_types)?;
-                promote_numeric(l, r)
-            }
-        },
-        Expr::IsNull { .. } | Expr::IsTruth { .. } | Expr::Between { .. } | Expr::InList { .. } => {
-            ColType::Bool
-        }
-        Expr::Like { .. } => ColType::Bool,
-        Expr::Func { name, args, .. } => match name.to_ascii_lowercase().as_str() {
-            "count" | "length" | "char_length" | "character_length" | "octet_length" => {
-                ColType::Int64
-            }
-            "avg" => ColType::Float64,
-            "sum" => {
-                let ty = args
-                    .first()
-                    .map(|arg| infer_expr_type(arg, schema, param_types))
-                    .transpose()?
-                    .unwrap_or(ColType::Int64);
-                if matches!(ty, ColType::Float64) {
-                    ColType::Float64
-                } else {
-                    ColType::Int64
-                }
-            }
-            "min" | "max" | "coalesce" | "greatest" | "least" | "ifnull" | "if" => args
+        "std.compare" | "std.logic" | "std.is_null" | "std.in_list" | "std.between"
+        | "std.like" | "std.not" => ColType::Bool,
+        "std.concat" => ColType::Utf8,
+        "std.arith" => {
+            let l = op
+                .operands
                 .first()
-                .map(|arg| infer_expr_type(arg, schema, param_types))
+                .map(|value| infer_expr_type(module, *value, schema, param_types))
                 .transpose()?
-                .unwrap_or(ColType::Utf8),
-            "lower" | "upper" | "lcase" | "ucase" | "concat" | "concat_ws" | "substring"
-            | "substr" | "version" | "current_schema" | "current_database" => ColType::Utf8,
-            "now" | "current_timestamp" | "localtimestamp" => ColType::TimestampMs,
-            "current_date" => ColType::Date32,
-            "abs" | "round" | "floor" | "ceil" | "ceiling" => args
-                .first()
-                .map(|arg| infer_expr_type(arg, schema, param_types))
+                .unwrap_or(ColType::Float64);
+            let r = op
+                .operands
+                .get(1)
+                .map(|value| infer_expr_type(module, *value, schema, param_types))
                 .transpose()?
-                .unwrap_or(ColType::Float64),
-            _ => ColType::Utf8,
-        },
-        Expr::Cast { ty, .. } => value_type_to_coltype(*ty),
-        Expr::Case {
-            whens, else_expr, ..
-        } => {
-            let mut ty = ColType::Utf8;
-            let mut found = false;
-            for (_, then) in whens {
-                if !found {
-                    ty = infer_expr_type(then, schema, param_types)?;
-                    found = true;
-                }
-            }
-            if let Some(else_expr) = else_expr {
-                if !found {
-                    ty = infer_expr_type(else_expr, schema, param_types)?;
-                }
-            }
-            ty
+                .unwrap_or(ColType::Float64);
+            promote_numeric(l, r)
         }
+        "std.neg" | "std.pos" => op
+            .operands
+            .first()
+            .map(|value| infer_expr_type(module, *value, schema, param_types))
+            .transpose()?
+            .unwrap_or(ColType::Float64),
+        "std.cast" => {
+            let target = op_string_attr(op, "data_type")
+                .or_else(|| op_string_attr(op, "target_type"))
+                .unwrap_or("TEXT");
+            coltype_from_type_name(target)?
+        }
+        "std.function" => {
+            let name = op_string_attr(op, "name").unwrap_or("");
+            if name == "__is_truth" {
+                ColType::Bool
+            } else {
+                match name.to_ascii_lowercase().as_str() {
+                    "count" | "length" | "char_length" | "character_length" | "octet_length" => {
+                        ColType::Int64
+                    }
+                    "avg" => ColType::Float64,
+                    "sum" => {
+                        let ty = op
+                            .operands
+                            .first()
+                            .map(|value| infer_expr_type(module, *value, schema, param_types))
+                            .transpose()?
+                            .unwrap_or(ColType::Int64);
+                        if matches!(ty, ColType::Float64) {
+                            ColType::Float64
+                        } else {
+                            ColType::Int64
+                        }
+                    }
+                    "min" | "max" | "coalesce" | "greatest" | "least" | "ifnull" | "if" => op
+                        .operands
+                        .first()
+                        .map(|value| infer_expr_type(module, *value, schema, param_types))
+                        .transpose()?
+                        .unwrap_or(ColType::Utf8),
+                    "lower" | "upper" | "lcase" | "ucase" | "concat" | "concat_ws"
+                    | "substring" | "substr" | "version" | "current_schema"
+                    | "current_database" => ColType::Utf8,
+                    "now" | "current_timestamp" | "localtimestamp" => ColType::TimestampMs,
+                    "current_date" => ColType::Date32,
+                    "abs" | "round" | "floor" | "ceil" | "ceiling" => op
+                        .operands
+                        .first()
+                        .map(|value| infer_expr_type(module, *value, schema, param_types))
+                        .transpose()?
+                        .unwrap_or(ColType::Float64),
+                    _ => ColType::Utf8,
+                }
+            }
+        }
+        "std.case" => {
+            let has_operand = op_bool_attr(op, "operand").unwrap_or(false);
+            let then_index = 1 + usize::from(has_operand);
+            op.operands
+                .get(then_index)
+                .map(|value| infer_expr_type(module, *value, schema, param_types))
+                .transpose()?
+                .unwrap_or(ColType::Utf8)
+        }
+        _ => ColType::Utf8,
     })
 }
 
@@ -2551,31 +2701,64 @@ fn resolve_column<'a>(
     }
 }
 
-fn default_column_name(expr: &Expr, schema: &[ColBinding]) -> String {
-    match expr {
-        Expr::Column { table, name } => resolve_column(schema, table.as_deref(), name)
-            .map(|(_, binding)| binding.name.clone())
-            .unwrap_or_else(|_| name.clone()),
-        Expr::Func { name, .. } => name.clone(),
-        _ => "?column?".to_string(),
+fn default_column_name(module: &Module, expr: Expr, schema: &[ColBinding]) -> String {
+    if let Some(parts) = field_parts(module, expr) {
+        if let Some(name) = parts.last() {
+            let table = if parts.len() >= 2 {
+                Some(parts[parts.len() - 2].as_str())
+            } else {
+                None
+            };
+            if let Ok((_, binding)) = resolve_column(schema, table, name) {
+                return binding.name.clone();
+            }
+            return name.clone();
+        }
     }
+    if let Ok(op) = defining_op(module, expr) {
+        if op.name == "std.function" {
+            if let Some(name) = op_string_attr(op, "name") {
+                return name.to_string();
+            }
+        }
+    }
+    "?column?".to_string()
 }
 
-// ---------------------------------------------------------------------------
-// Value helpers / casts / constraints
-// ---------------------------------------------------------------------------
+fn coltype_from_ir_type(ty: &Type) -> WireResult<ColType> {
+    Ok(match ty {
+        Type::Bool => ColType::Bool,
+        Type::I32 => ColType::Int32,
+        Type::I64 => ColType::Int64,
+        Type::Text => ColType::Utf8,
+        Type::Other(name) => coltype_from_type_name(name)?,
+        other => {
+            return Err(SqlError::datatype_mismatch(format!(
+                "unsupported column type {other:?}"
+            )))
+        }
+    })
+}
 
-fn value_type_to_coltype(ty: ValueType) -> ColType {
-    match ty {
-        ValueType::Bool => ColType::Bool,
-        ValueType::Int32 => ColType::Int32,
-        ValueType::Int64 => ColType::Int64,
-        ValueType::Float64 => ColType::Float64,
-        ValueType::Text => ColType::Utf8,
-        ValueType::Bytes => ColType::Bytes,
-        ValueType::Date => ColType::Date32,
-        ValueType::Timestamp => ColType::TimestampMs,
-    }
+fn coltype_from_type_name(name: &str) -> WireResult<ColType> {
+    let upper = name.trim().to_ascii_uppercase();
+    Ok(match upper.as_str() {
+        "BOOL" | "BOOLEAN" => ColType::Bool,
+        "INT" | "INTEGER" | "INT4" | "INT32" | "SMALLINT" | "SERIAL" => ColType::Int32,
+        "BIGINT" | "INT8" | "INT64" => ColType::Int64,
+        "FLOAT" | "FLOAT4" | "FLOAT8" | "REAL" | "DOUBLE" | "DOUBLE PRECISION"
+        | "NUMERIC" | "DECIMAL" => ColType::Float64,
+        "TEXT" | "VARCHAR" | "CHAR" | "CHARACTER VARYING" | "NAME" => ColType::Utf8,
+        "BYTEA" | "BYTES" | "BLOB" | "BINARY" | "VARBINARY" => ColType::Bytes,
+        "DATE" => ColType::Date32,
+        "TIMESTAMP" | "TIMESTAMP WITHOUT TIME ZONE" | "TIMESTAMPTZ"
+        | "TIMESTAMP WITH TIME ZONE" | "DATETIME" => ColType::TimestampMs,
+        other => {
+            return Err(SqlError::datatype_mismatch(format!(
+                "unsupported type {other}"
+            )))
+        }
+    })
 }
 
 fn coerce_value(value: SqlValue, ty: ColType, column: &str) -> WireResult<SqlValue> {
@@ -2652,8 +2835,6 @@ fn normalize_value(value: &SqlValue, ty: ColType) -> SqlValue {
     if value.is_null() {
         return SqlValue::Null;
     }
-    // Avoid turning a correct value into an error at projection time: only
-    // coerce when the value kind disagrees with the inferred output OID.
     let matches = match ty {
         ColType::Bool => matches!(value, SqlValue::Bool(_)),
         ColType::Int32 => matches!(value, SqlValue::Int32(_)),
@@ -2671,29 +2852,12 @@ fn normalize_value(value: &SqlValue, ty: ColType) -> SqlValue {
     }
 }
 
-fn cast_value(value: SqlValue, ty: ValueType) -> WireResult<SqlValue> {
+fn cast_value(value: SqlValue, target: &str) -> WireResult<SqlValue> {
     if value.is_null() {
         return Ok(SqlValue::Null);
     }
-    match ty {
-        ValueType::Bool => coerce_target(&value, ColType::Bool, "boolean"),
-        ValueType::Int32 => coerce_target(&value, ColType::Int32, "integer"),
-        ValueType::Int64 => coerce_target(&value, ColType::Int64, "bigint"),
-        ValueType::Float64 => coerce_target(&value, ColType::Float64, "double precision"),
-        ValueType::Text => Ok(SqlValue::Utf8(value_text(&value))),
-        ValueType::Bytes => coerce_target(&value, ColType::Bytes, "bytea"),
-        ValueType::Date => coerce_target(&value, ColType::Date32, "date"),
-        ValueType::Timestamp => coerce_target(&value, ColType::TimestampMs, "timestamp"),
-    }
-}
-
-fn coerce_target(value: &SqlValue, ty: ColType, label: &str) -> WireResult<SqlValue> {
-    // Basic cast path reuses table coercion semantics; text parse failures are
-    // converted to invalid_text with the target spelling.
-    let converted = cast_value_inner(value, ty).map_err(|_| {
-        SqlError::invalid_text(format!("invalid input syntax for type {label}: \"{}\"", value_text(value)))
-    })?;
-    Ok(converted)
+    let ty = coltype_from_type_name(target)?;
+    cast_value_inner(&value, ty)
 }
 
 fn cast_value_inner(value: &SqlValue, ty: ColType) -> WireResult<SqlValue> {

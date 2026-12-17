@@ -17,8 +17,9 @@ cargo build --release -p dendro-gateway --bin dendro-gate
 ./target/release/dendro-gate --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
 ```
 
-`dendro-parse::statement` 提供 PG/MySQL 共用的归一化 Statement AST；解析逻辑不在
-gate 内，gateway 只消费该纯前端结果并执行 wire 会话。
+`dendro-parse::statement` 提供 PG/MySQL/SQLite/DuckDB（SQLite 兼容子集）共用的
+Statement AST，表达式与列类型落在 `dendro-ir` SSA（标准 `std.*` 通道）；解析
+逻辑不在 gate 内，gateway 直接解释该 IR 表达式树并执行 wire 会话。
 
 SQL 文本解析、AST/trivia、lowering、统一 IR、IR→SQL 还原、全量 e2e 语料门禁、
 目标方言 oracle 与生成器回归全部在 **dendro-parse**（IR 定义在 **dendro-ir**）。

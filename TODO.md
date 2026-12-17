@@ -4,7 +4,8 @@
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）
 - 边界：`dendro-sql`/`dendro-pgwire`/`dendro-mywire` = wire protocol；
-  `dendro-parse::statement` = PG/MySQL 归一化 Statement AST（解析逻辑不在本仓）；
+  `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB 归一化 Statement AST,
+  表达式对齐 `dendro-ir` SSA（解析逻辑不在本仓）；
   `dendro-gateway` = 可部署服务装配 + 参考内存引擎；spec 见
   `dendro-ir/spec/wire.allium`、`spec/gateway.allium`
 - 架构问题见 [ARCH-TODO.md](ARCH-TODO.md)
@@ -14,7 +15,8 @@
 - [x] **SQ1 引擎适配：实现 WireSession（参考内存引擎，2026-12-17）**
   - 完成：`crates/dendro-gateway` 增加 `GatewaySession`（catalog/DDL/DML/查询
     SELECT/事务 BEGIN-COMMIT-ROLLBACK/预编译/取消轮询/约束检查）与 `dendro-gate`
-    CLI/服务装配；解析/归一化在 `dendro-parse::statement`（PG/MySQL 共用）；
+    CLI/服务装配；解析/归一化在 `dendro-parse::statement`（四方言共用，表达式为
+    `dendro-ir` SSA）；
     psql 手工冒烟覆盖 `CREATE TABLE`/多行 `INSERT ... RETURNING`/`SELECT`/
     `UPDATE`/扩展协议 `\bind`/Ctrl-C 优雅退出；`crates/dendro-gateway/tests/engine.rs`
     覆盖 7 组引擎/服务测试，wire 全量测试经回环 TCP 通过。

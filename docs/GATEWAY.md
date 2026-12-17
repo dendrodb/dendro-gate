@@ -10,14 +10,19 @@
 ```
 dendro-sql                  wire types / WireSession trait / ConnGuard / SqlError
 dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
-dendro-parse::statement     PG/MySQL parse tree -> 统一归一化 Statement AST（纯前端）
+dendro-parse::statement     PG/MySQL/SQLite/DuckDB(SQLite 兼容) -> IR 对齐 Statement AST（纯前端）
 dendro-gateway              服务装配 + 参考 WireSession 引擎 + dendro-gate CLI
 ```
 
-`dendro-parse::statement::parse_statements(sql, WireDialect::{Pg,MySql})` 将
-两种方言解析为同一 `Script`/`Stmt`/`Expr`，不支持语句显式返回
+`dendro-parse::statement::parse_statements(sql, Dialect::{Pg,Mysql,Sqlite,Duckdb})`
+将四方言解析为同一 Statement AST（`Script { dialect, module, statements, params }`）：
+语句结构保留为 AST 字段，**所有 SQL 表达式与列类型都是 `Script.module` 中的
+`dendro-ir` SSA 值**（`std.literal`/`std.field`/`std.compare`/`std.arith`/
+`std.logic`/`std.cast`/`std.case`/`std.function` 等标准通道 op；无自定义平行
+表达式树），并由 `dendro_ir::verify` 校验。DuckDB 入口使用 SQLite 兼容子集，
+DuckDB 专有语法（EXCLUDE/PIVOT/QUALIFY 等）显式 `0A000`。不支持语句显式返回
 `ParseError::Unsupported`（SQLSTATE `0A000`），语法错误为 `42601`。
-参考引擎 `GatewaySession` 只执行该归一化 AST；没有第三方 SQL parser 依赖。
+参考引擎 `GatewaySession` 直接解释该 IR 表达式树；没有第三方 SQL parser 依赖。
 
 ## 构建与启动
 
