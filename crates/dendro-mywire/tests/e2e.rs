@@ -1,7 +1,8 @@
 //! MySQL wire e2e: handshake/auth + COM_QUERY + command matrix.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
@@ -53,7 +54,7 @@ impl WireSession for Mock {
     }
 }
 
-fn read_packet(client: &mut UnixStream) -> (u8, Vec<u8>) {
+fn read_packet(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut hdr = [0u8; 4];
     client.read_exact(&mut hdr).expect("header");
     let len = hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
@@ -62,7 +63,7 @@ fn read_packet(client: &mut UnixStream) -> (u8, Vec<u8>) {
     (hdr[3], payload)
 }
 
-fn write_packet(client: &mut UnixStream, seq: u8, payload: &[u8]) {
+fn write_packet(client: &mut TcpStream, seq: u8, payload: &[u8]) {
     let mut frame = Vec::with_capacity(payload.len() + 4);
     frame.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
     frame.push(seq);
@@ -100,8 +101,8 @@ fn handshake_response(token: &[u8]) -> Vec<u8> {
 fn connect(
     cfg: MyConfig,
     token: Option<&[u8]>,
-) -> (UnixStream, thread::JoinHandle<()>, (u8, Vec<u8>)) {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+) -> (TcpStream, thread::JoinHandle<()>, (u8, Vec<u8>)) {
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");
@@ -176,7 +177,7 @@ fn access_denied_and_prepare_error_mapping() {
 
 #[test]
 fn native_password_scramble_is_accepted() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");
@@ -199,7 +200,7 @@ fn native_password_scramble_is_accepted() {
 
 #[test]
 fn query_error_maps_to_err_packet() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");

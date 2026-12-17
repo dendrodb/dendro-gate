@@ -2,7 +2,7 @@
 //!
 //! 传输层按 SPEC 10 §7 的推荐方案：`std::net` + `std::thread`，不走 tokio。
 //! 协议状态机的核心入口是 [`handle_connection`]，对任意 `Read + Write`
-//! 双向流工作——单测可直接用 `UnixStream::pair` / TcpStream 驱动。
+//! 双向流工作——单测用跨平台回环 TCP 驱动（Unix/Windows 均可）。
 //!
 //! ```text
 //! serve_with(addr, cfg, factory)  阻塞监听，每连接 std::thread::spawn
@@ -48,10 +48,10 @@ pub use rustls;
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener};
-use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::thread;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dendro_sql::wire::{ConnSession, WireSession};
 
@@ -140,50 +140,73 @@ pub fn serve_with(addr: SocketAddr, cfg: PgConfig, factory: SessionFactory) -> i
     serve_listener(listener, cfg, factory)
 }
 
-/// 在给定 listener 上服务（装配前置 bind 用：任一端口冲突在打印 ready 前暴露）
+/// 在给定 listener 上服务（装配前置 bind 用：任一端口冲突在打印 ready 前暴露）。
 pub fn serve_listener(
     listener: TcpListener,
     cfg: PgConfig,
     factory: SessionFactory,
 ) -> io::Result<()> {
+    serve_listener_with_shutdown(listener, cfg, factory, Arc::new(AtomicBool::new(false)))
+}
+
+/// Cross-platform stoppable accept loop: `shutdown` is polled while idle and
+/// the listener is non-blocking, so a gateway binary can stop cleanly on both
+/// Unix and Windows without platform-specific socket APIs.
+pub fn serve_listener_with_shutdown(
+    listener: TcpListener,
+    cfg: PgConfig,
+    factory: SessionFactory,
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<()> {
+    listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
     tracing::info!(%addr, auth = %if cfg.password.is_some() { "cleartext" } else { "trust" }, "dendro-pgwire: listening");
-    while let Some(conn) = listener.incoming().next() {
-        match conn {
-            Ok(stream) => {
-                let factory = Arc::clone(&factory);
-                let cfg = cfg.clone();
-                // 资源上界（S-3）：超限回 FATAL 53300 后立即断开（不占线程、
-                // 不进会话）。PG 协议允许在任意时刻发 ErrorResponse 后断连。
-                if let Some(g) = &cfg.conn_guard {
-                    if let Err(e) = g.enter() {
-                        use std::io::Write;
-                        let mut stream = stream;
-                        let _ = stream.set_nodelay(true);
-                        let msg = crate::error::fatal_response("53300", e.message.clone());
-                        let mut buf = bytes::BytesMut::new();
-                        crate::codec::write_be_message(&mut buf, &msg);
-                        let _ = stream.write_all(&buf);
-                        continue;
-                    }
+    while !shutdown.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                if let Err(e) = stream.set_nonblocking(false) {
+                    tracing::warn!(error = %e, "dendro-pgwire: failed to configure connection");
+                    continue;
                 }
-                let guard = cfg.conn_guard.clone();
-                thread::spawn(move || {
-                    let _ = stream.set_nodelay(true);
-                    // ConnSession：Drop 保证 panic 时计数必然回收（R7-1）
-                    let _cs = guard.as_ref().map(ConnSession::enter);
-                    let sess: Box<dyn WireSession> = factory();
-                    let r = handle_connection(stream, sess, cfg);
-                    drop(_cs);
-                    if let Err(e) = r {
-                        tracing::debug!(error = %e, "dendro-pgwire: connection ended");
-                    }
-                });
+                spawn_connection(stream, cfg.clone(), Arc::clone(&factory));
             }
-            Err(e) => tracing::warn!(error = %e, "dendro-pgwire: accept failed"),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "dendro-pgwire: accept failed");
+                thread::sleep(Duration::from_millis(10));
+            }
         }
     }
     Ok(())
+}
+
+fn spawn_connection(stream: std::net::TcpStream, cfg: PgConfig, factory: SessionFactory) {
+    let _ = stream.set_nodelay(true);
+    let guard = cfg.conn_guard.clone();
+    // 资源上界（S-3）：超限回 FATAL 53300 后立即断开（不占线程、不进会话）。
+    if let Some(g) = &guard {
+        if let Err(e) = g.enter() {
+            let mut stream = stream;
+            let msg = crate::error::fatal_response("53300", e.message.clone());
+            let mut buf = bytes::BytesMut::new();
+            crate::codec::write_be_message(&mut buf, &msg);
+            let _ = stream.write_all(&buf);
+            return;
+        }
+    }
+    thread::spawn(move || {
+        // ConnSession：Drop 保证 panic 时计数必然回收（R7-1）
+        let _cs = guard.as_ref().map(ConnSession::enter);
+        let sess: Box<dyn WireSession> = factory();
+        let r = handle_connection(stream, sess, cfg);
+        drop(_cs);
+        if let Err(e) = r {
+            tracing::debug!(error = %e, "dendro-pgwire: connection ended");
+        }
+    });
 }
 
 /// 协议状态机入口：startup/认证 → 消息循环（'Q'/扩展协议/X）。
@@ -192,7 +215,7 @@ pub fn serve_listener(
 /// IO 错误以 `Err` 返回（致命 ErrorResponse 已发出后才返回 Err 的场景
 /// 除外——协议错误在发送 FATAL 后断连）。
 ///
-/// `stream` 可以是 `TcpStream` / `UnixStream` 等任意 `Read + Write + Send`
+/// `stream` 可以是 `TcpStream` / 任意 `Read + Write + Send` 阻塞流
 /// 阻塞流；TLS 是否启用由 `cfg.tls` 决定（SSLRequest 协商后原位升级）。
 pub fn handle_connection<T: Read + Write + Send + 'static>(
     stream: T,

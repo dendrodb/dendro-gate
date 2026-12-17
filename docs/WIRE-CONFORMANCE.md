@@ -20,7 +20,9 @@
 | COPY / LISTEN / NOTIFY | 显式 0A000 拒绝 | `tests/unsupported_statements.rs` |
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_decoders.rs`、`stateful_fuzz.rs` |
 | psql/libpq 简单查询 + `\bind` + 明文认证 + `sslmode=verify-full` | 完成（无 psql 时跳过） | `tests/psql_smoke.rs` |
-| 真实引擎 WireSession / JDBC 冒烟 | **未完成** | 依赖 engine 适配 |
+| 参考引擎 WireSession（CRUD/事务/预编译/取消） | 完成 | `crates/dendro-gateway/tests/engine.rs` |
+| 真实网关 CLI psql CRUD/`\bind` 冒烟 | 完成（psql 存在时） | `docs/GATEWAY.md` 手工验收记录 |
+| JDBC 冒烟 | 未完成 | 待补 |
 | mTLS / SNI / 证书热轮换 | v1 范围外 | ADR-003（`dendro-ir/docs/ADR-003-wire-v1-scope.md`） |
 
 ## MySQL
@@ -39,12 +41,14 @@
 | 解码器/状态机 fuzz | 完成（不 panic） | `tests/fuzz_codec.rs`、`stateful_fuzz.rs` |
 | DECIMAL 结果列、unsigned BIGINT、FOR_UPDATE/SCROLLABLE 游标 | v1 范围外/显式拒绝 | ADR-003；TODO SQ21/SQ24 |
 | PyMySQL 握手/认证/查询 + TLS 冒烟 | 完成（无 pymysql 时跳过） | `tests/mysql_driver_smoke.rs` |
-| 真实引擎 WireSession / mysql-client 冒烟 | **未完成** | 依赖 engine 适配 |
+| 参考引擎 WireSession（MySQL 方言 prepared/CRUD） | 完成 | `crates/dendro-gateway/tests/engine.rs` |
+| mysql-client/PyMySQL 对参考引擎冒烟 | 未完成 | 现有 PyMySQL 冒烟走 mock |
 | COM_RESET_CONNECTION | 完成（关闭语句 + 交还引擎 reset） | `tests/e2e.rs::reset_connection_acknowledges_and_resets_session` |
 | COM_CHANGE_USER | 显式 1235 拒绝（v1 需重握手） | `tests/e2e.rs::change_user_is_explicitly_unsupported` |
 
 ## 结论
 
 - 协议编解码、认证/TLS、扩展查询、prepared/游标/长数据、取消/超时、事务状态与 fuzz 已有基线；
-- 产品级仍缺：**真实引擎 `WireSession` 适配**，以及 **JDBC/mysql client 冒烟**
-  （psql/libpq 已覆盖 simple + extended）。
+- 参考内存引擎 `GatewaySession` 已提供并接入 `dendro-gate` CLI；产品级仍缺
+  持久化/优化器引擎、JDBC/mysql client 驱动级冒烟，以及 Windows 实机测试证据
+  （CI 矩阵已配置）。

@@ -1,7 +1,8 @@
 //! Stateful fuzz: random well-framed MySQL command packets must never panic.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::thread;
 
 use dendro_mywire::codec::{
@@ -34,7 +35,7 @@ impl Rng {
     }
 }
 
-fn read_packet(client: &mut UnixStream) {
+fn read_packet(client: &mut TcpStream) {
     let mut hdr = [0u8; 4];
     client.read_exact(&mut hdr).expect("header");
     let len = hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
@@ -42,7 +43,7 @@ fn read_packet(client: &mut UnixStream) {
     client.read_exact(&mut payload).expect("payload");
 }
 
-fn write_packet(client: &mut UnixStream, seq: u8, payload: &[u8]) -> std::io::Result<()> {
+fn write_packet(client: &mut TcpStream, seq: u8, payload: &[u8]) -> std::io::Result<()> {
     let mut f = Vec::new();
     f.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
     f.push(seq);
@@ -53,7 +54,7 @@ fn write_packet(client: &mut UnixStream, seq: u8, payload: &[u8]) -> std::io::Re
 #[test]
 fn random_command_sequences_do_not_panic() {
     for seed in 0..200 {
-        let (mut client, server) = UnixStream::pair().expect("pair");
+        let (mut client, server) = common::socket_pair().expect("pair");
         client
             .set_read_timeout(Some(std::time::Duration::from_secs(2)))
             .expect("timeout");

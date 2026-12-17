@@ -1,7 +1,8 @@
 //! Wire contract: transaction status propagates from WireSession to ReadyForQuery.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -43,7 +44,7 @@ impl WireSession for Mock {
     }
 }
 
-fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
+fn read_frame(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut head = [0u8; 5];
     client.read_exact(&mut head).expect("header");
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
@@ -52,7 +53,7 @@ fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
     (head[0], payload)
 }
 
-fn read_until(client: &mut UnixStream, tag: u8) -> Vec<u8> {
+fn read_until(client: &mut TcpStream, tag: u8) -> Vec<u8> {
     loop {
         let (got, payload) = read_frame(client);
         if got == tag {
@@ -72,7 +73,7 @@ fn query_frame(sql: &str) -> Vec<u8> {
 
 #[test]
 fn ready_for_query_reflects_begin_commit() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");

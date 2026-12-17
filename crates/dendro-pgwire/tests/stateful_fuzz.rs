@@ -1,7 +1,7 @@
 //! Stateful fuzz: random well-framed frontend messages must never panic the server.
 
 use std::io::Write;
-use std::os::unix::net::UnixStream;
+mod common;
 use std::thread;
 
 use dendro_pgwire::PgConfig;
@@ -63,7 +63,7 @@ fn frame(tag: u8, payload: &[u8]) -> Vec<u8> {
 fn random_message_sequences_do_not_panic() {
     let tags = [b'P', b'B', b'E', b'S', b'Q', b'D', b'C', b'H', b'X'];
     for seed in 0..200 {
-        let (mut client, server) = UnixStream::pair().expect("pair");
+        let (mut client, server) = common::socket_pair().expect("pair");
         let worker = thread::spawn(move || {
             dendro_pgwire::handle_connection(server, Box::new(Mock), PgConfig::trust())
         });

@@ -7,7 +7,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     env:
       CARGO_BUILD_JOBS: "2"
@@ -23,12 +27,14 @@ jobs:
             target
           key: dendro-gate-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
           restore-keys: dendro-gate-${{ runner.os }}-
-      - name: install psql (driver smoke)
+      - name: install psql (driver smoke, Linux)
+        if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
-      - name: install pymysql (driver smoke)
+      - name: install pymysql (driver smoke, Linux)
+        if: runner.os == 'Linux'
         run: |
           python3 -m venv .venv
           .venv/bin/pip install pymysql
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
-      - name: cargo test (PG/MySQL wire + decoders + fuzz)
+      - name: cargo test (PG/MySQL wire + gateway + Windows/Linux)
         run: cargo test --locked --workspace

@@ -37,7 +37,9 @@ pub use rustls;
 use dendro_sql::wire::{ConnSession, WireSession};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// 服务端配置
 #[derive(Clone, Debug)]
@@ -72,7 +74,7 @@ impl Default for MyConfig {
 pub type SessionFactory = Arc<dyn Fn() -> Box<dyn WireSession> + Send + Sync>;
 
 /// 核心入口：驱动一条连接的完整生命周期（握手 → 命令循环 → 关闭）。
-/// 与具体传输解耦，单测可用 `UnixStream::pair` 注入两端。
+/// 与具体传输解耦，单测可用跨平台回环 TCP 对注入两端。
 /// TLS 是否启用由 `cfg.tls` 决定：SSLRequest 后在同一个流上原位升级，
 /// 调用方持有的 `T` 类型与签名不变。
 pub fn handle_connection<T: Read + Write>(
@@ -132,6 +134,16 @@ pub fn serve_listener(
     MyServer::bind_on(listener, cfg, factory)?.run()
 }
 
+/// Cross-platform stoppable accept loop (see `dendro_pgwire` for rationale).
+pub fn serve_listener_with_shutdown(
+    listener: std::net::TcpListener,
+    cfg: MyConfig,
+    factory: SessionFactory,
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<()> {
+    MyServer::bind_on(listener, cfg, factory)?.run_with_shutdown(shutdown)
+}
+
 /// 可探测绑定地址的阻塞式服务（`:0` 端口 + 后台线程场景）。
 pub struct MyServer {
     listener: TcpListener,
@@ -164,38 +176,59 @@ impl MyServer {
 
     /// accept 循环：监听器关闭（incoming 结束）或不可恢复错误时返回。
     pub fn run(self) -> io::Result<()> {
-        for stream in self.listener.incoming() {
-            let Ok(stream) = stream else { continue };
-            let cfg = self.cfg.clone();
-            let factory = self.factory.clone();
-            // 资源上界（S-3）：超限回 ERR 1040 "08004" 后立即断开
-            if let Some(g) = &self.cfg.conn_guard {
-                let mut stream = stream;
-                if let Err(e) = g.enter() {
-                    use std::io::Write;
-                    let pkt = codec::err_packet(1040, "08004", &e.message);
-                    let _ = stream.write_all(&pkt);
-                    continue;
-                }
-                let guard = g.clone();
-                std::thread::spawn(move || {
-                    // ConnSession：Drop 保证 panic 时计数回收（R7-1）
-                    let _cs = ConnSession::enter(&guard);
-                    let sess = factory();
-                    let r = handle_connection(stream, sess, cfg);
-                    drop(_cs);
-                    if let Err(e) = r {
-                        tracing::debug!(error = %e, "dendro-mywire: connection ended with io error");
+        self.run_with_shutdown(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Polling accept loop that returns once `shutdown` is set (cross-platform).
+    pub fn run_with_shutdown(self, shutdown: Arc<AtomicBool>) -> io::Result<()> {
+        self.listener.set_nonblocking(true)?;
+        while !shutdown.load(Ordering::Acquire) {
+            match self.listener.accept() {
+                Ok((stream, _)) => {
+                    if let Err(e) = stream.set_nonblocking(false) {
+                        tracing::warn!(error = %e, "dendro-mywire: failed to configure connection");
+                        continue;
                     }
-                });
-                continue;
-            }
-            std::thread::spawn(move || {
-                let sess = factory();
-                if let Err(e) = handle_connection(stream, sess, cfg) {
-                    tracing::debug!(error = %e, "dendro-mywire: connection ended with io error");
+                    let cfg = self.cfg.clone();
+                    let factory = self.factory.clone();
+                    // 资源上界（S-3）：超限回 ERR 1040 "08004" 后立即断开
+                    if let Some(g) = &self.cfg.conn_guard {
+                        let mut stream = stream;
+                        if let Err(e) = g.enter() {
+                            use std::io::Write;
+                            let pkt = codec::err_packet(1040, "08004", &e.message);
+                            let _ = stream.write_all(&pkt);
+                            continue;
+                        }
+                        let guard = g.clone();
+                        std::thread::spawn(move || {
+                            // ConnSession：Drop 保证 panic 时计数回收（R7-1）
+                            let _cs = ConnSession::enter(&guard);
+                            let sess = factory();
+                            let r = handle_connection(stream, sess, cfg);
+                            drop(_cs);
+                            if let Err(e) = r {
+                                tracing::debug!(error = %e, "dendro-mywire: connection ended with io error");
+                            }
+                        });
+                        continue;
+                    }
+                    std::thread::spawn(move || {
+                        let sess = factory();
+                        if let Err(e) = handle_connection(stream, sess, cfg) {
+                            tracing::debug!(error = %e, "dendro-mywire: connection ended with io error");
+                        }
+                    });
                 }
-            });
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "dendro-mywire: accept failed");
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+            }
         }
         Ok(())
     }

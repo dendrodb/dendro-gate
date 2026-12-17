@@ -9,7 +9,8 @@
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -101,7 +102,7 @@ fn tls_client_config() -> Arc<rustls::ClientConfig> {
     )
 }
 
-fn tls_client(raw: UnixStream) -> rustls::StreamOwned<rustls::ClientConnection, UnixStream> {
+fn tls_client(raw: TcpStream) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     let name = rustls::pki_types::ServerName::try_from("localhost".to_string()).expect("name");
     let conn = rustls::ClientConnection::new(tls_client_config(), name).expect("client conn");
     rustls::StreamOwned::new(conn, raw)
@@ -181,8 +182,8 @@ fn handshake_response(token: &[u8], with_ssl: bool) -> Vec<u8> {
     p
 }
 
-fn spawn(cfg: MyConfig) -> (UnixStream, thread::JoinHandle<std::io::Result<()>>) {
-    let (client, server) = UnixStream::pair().expect("pair");
+fn spawn(cfg: MyConfig) -> (TcpStream, thread::JoinHandle<std::io::Result<()>>) {
+    let (client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");

@@ -11,7 +11,7 @@ thiserror = { workspace = true }
 
 [workspace]
 resolver = "2"
-members = [".", "crates/dendro-pgwire", "crates/dendro-mywire"]
+members = [".", "crates/dendro-pgwire", "crates/dendro-mywire", "crates/dendro-gateway"]
 
 [workspace.package]
 version = "0.1.0"

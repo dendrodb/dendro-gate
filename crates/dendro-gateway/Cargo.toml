@@ -1,0 +1,24 @@
+[package]
+name = "dendro-gateway"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Deployable PG/MySQL wire gateway with an embedded reference session engine"
+publish = false
+
+[lib]
+name = "dendro_gateway"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dendro-gate"
+path = "src/bin/dendro-gate.rs"
+
+[dependencies]
+dendro-sql = { path = "../.." }
+dendro-pgwire = { path = "../dendro-pgwire" }
+dendro-mywire = { path = "../dendro-mywire" }
+# Parser/statement-normalization only; no SQL parsing logic lives in gate.
+dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "992bf2674adb70fe8828166a69e5758aaa6cf459" }
+tracing = "0.1"
+ctrlc = "3.4"

@@ -5,7 +5,8 @@
 //! 本实现选择 wire 级挂起：首次 Execute 全量执行并缓存，后续 Execute 续发。
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -78,7 +79,7 @@ fn terminate_frame() -> Vec<u8> {
     fe(b'X', vec![])
 }
 
-fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
+fn read_frame(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut head = [0u8; 5];
     client.read_exact(&mut head).expect("header");
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
@@ -87,7 +88,7 @@ fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
     (head[0], payload)
 }
 
-fn read_until_ready(client: &mut UnixStream) -> Vec<(u8, Vec<u8>)> {
+fn read_until_ready(client: &mut TcpStream) -> Vec<(u8, Vec<u8>)> {
     let mut msgs = Vec::new();
     loop {
         let (tag, payload) = read_frame(client);
@@ -98,7 +99,7 @@ fn read_until_ready(client: &mut UnixStream) -> Vec<(u8, Vec<u8>)> {
     }
 }
 
-fn read_tags_until_ready(client: &mut UnixStream) -> Vec<u8> {
+fn read_tags_until_ready(client: &mut TcpStream) -> Vec<u8> {
     read_until_ready(client)
         .into_iter()
         .map(|(tag, _)| tag)
@@ -160,8 +161,8 @@ impl WireSession for Mock {
     }
 }
 
-fn start_session(reply: Reply) -> (UnixStream, Arc<AtomicUsize>, thread::JoinHandle<()>) {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+fn start_session(reply: Reply) -> (TcpStream, Arc<AtomicUsize>, thread::JoinHandle<()>) {
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");
@@ -181,7 +182,7 @@ fn start_session(reply: Reply) -> (UnixStream, Arc<AtomicUsize>, thread::JoinHan
 }
 
 /// Parse/Bind 一次并等 Sync，建立名为 "p" 的 portal。
-fn prepare_bind(client: &mut UnixStream) {
+fn prepare_bind(client: &mut TcpStream) {
     client
         .write_all(&parse_frame("s", "select x from t"))
         .expect("parse");
@@ -192,7 +193,7 @@ fn prepare_bind(client: &mut UnixStream) {
     assert!(tags.contains(&b'2'), "BindComplete: {tags:?}");
 }
 
-fn finish(client: &mut UnixStream, worker: thread::JoinHandle<()>) {
+fn finish(client: &mut TcpStream, worker: thread::JoinHandle<()>) {
     let _ = client.write_all(&terminate_frame());
     worker.join().expect("worker");
 }

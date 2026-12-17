@@ -1,0 +1,90 @@
+# Deployable gateway (PG / MySQL)
+
+> 状态：2026-12-17。`dendro-gate` workspace 现在包含可执行网关
+> `dendro-gate`（package `dendro-gateway`）。`dendro-sql` 仍保持 wire-only
+> 契约；SQL 解析/归一化在 `dendro-parse::statement`；执行引擎是参考实现
+> （in-memory），可替换。
+
+## 组件
+
+```
+dendro-sql                  wire types / WireSession trait / ConnGuard / SqlError
+dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
+dendro-parse::statement     PG/MySQL parse tree -> 统一归一化 Statement AST（纯前端）
+dendro-gateway              服务装配 + 参考 WireSession 引擎 + dendro-gate CLI
+```
+
+`dendro-parse::statement::parse_statements(sql, WireDialect::{Pg,MySql})` 将
+两种方言解析为同一 `Script`/`Stmt`/`Expr`，不支持语句显式返回
+`ParseError::Unsupported`（SQLSTATE `0A000`），语法错误为 `42601`。
+参考引擎 `GatewaySession` 只执行该归一化 AST；没有第三方 SQL parser 依赖。
+
+## 构建与启动
+
+```sh
+cargo build --release -p dendro-gateway --bin dendro-gate
+./target/release/dendro-gate --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
+# Windows:
+target\release\dendro-gate.exe --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
+```
+
+CLI（同时支持同名环境变量）：
+
+| 选项 | 环境变量 | 默认 | 说明 |
+|---|---|---|---|
+| `--host` | `DENDRO_GATE_HOST` | `127.0.0.1` | 监听地址 |
+| `--pg-port` | `DENDRO_GATE_PG_PORT` | `5432` | `0` 关闭 PG 监听 |
+| `--mysql-port` | `DENDRO_GATE_MYSQL_PORT` | `13306` | `0` 关闭 MySQL 监听 |
+| `--pg-password` / `--mysql-password` / `--password` | `DENDRO_GATE_{PG,MYSQL}_PASSWORD` | 无（trust） | PG cleartext / MySQL native password |
+| `--tls-cert` / `--tls-key` | `DENDRO_GATE_TLS_{CERT,KEY}` | 无 | must be supplied together; PEM cert chain + private key |
+| `--max-connections` | — | `1000` | PG+MySQL 共享并发连接上限；`0` 不限 |
+| `--statement-timeout-ms` | — | `0` | PG 默认语句超时（startup 参数可覆盖） |
+| `--server-version` | — | `8.0.36-dendro` | MySQL handshake 版本串 |
+
+所有监听 socket、TLS PEM 与参数在打印 ready 行之前校验；任一端口冲突会直接
+退出。`--pg-port 0 --mysql-port 0` 视为配置错误。
+
+## 生命周期与 Windows 兼容
+
+- 监听循环使用 `std::net::TcpListener` + `std::thread`（阻塞连接线程、非阻塞
+  accept 轮询），无 tokio、无 Unix 域 socket、无平台专属路径/信号 API。
+- `ctrlc` crate 处理 Ctrl-C（Unix/Windows 同一入口），置位共享原子标志；
+  `serve_listener_with_shutdown` / `RunningGateway::wait` 在 10ms 内停止
+  accept 并关闭监听 fd；CLI 随后退出进程（已建立连接不阻塞退出；嵌入方可
+  在 `wait()` 前自行管理连接生命周期）。
+- 测试全部使用回环 TCP `socket_pair()`（`crates/*/tests/common/mod.rs`），
+  不再使用 `std::os::unix::net::UnixStream`。
+- CI 矩阵：`ubuntu-latest` + `windows-latest` 全量 `cargo test --locked --workspace`；
+  本地可额外做 `cargo check --workspace --target x86_64-pc-windows-gnu`。
+- 嵌入方可调用 `start_with_factory(config, factory, shutdown)` 注入自定义
+  `WireSession` 工厂；`start_with_shutdown` 使用参考内存引擎。
+
+## 参考引擎能力边界
+
+支持（归一化后执行）：
+
+- DDL：`CREATE TABLE`（列类型映射 bool/int/float/text/bytes/date/timestamp；
+  `PRIMARY KEY`、`UNIQUE`、`NOT NULL`、`DEFAULT`、MySQL `AUTO_INCREMENT`）、
+  `DROP TABLE [IF EXISTS]`、`TRUNCATE [TABLE]`；
+- DML：`INSERT ... VALUES / DEFAULT VALUES / INSERT ... SELECT`、`UPDATE`、
+  `DELETE`，支持 `RETURNING`；PK/UNIQUE/NOT NULL 约束检查；
+- 查询：投影/别名/通配符、`FROM` 表与 `JOIN`（INNER/LEFT/RIGHT/FULL/CROSS,
+  `ON`）、`WHERE`、`GROUP BY`/`HAVING`、`COUNT/SUM/AVG/MIN/MAX`、`DISTINCT`、
+  `ORDER BY`、`LIMIT/OFFSET`；基础表达式/算术/比较/布尔三值逻辑/`IS NULL`/
+  `IN`/`BETWEEN`/`LIKE`/`CASE`/`CAST` 与常用标量函数；
+- 事务：每会话快照（`BEGIN`/`COMMIT`/`ROLLBACK`）；错误后 PG 风格 abort
+  (`25P02`) 直到回滚；
+- 预编译：PG extended query / MySQL COM_STMT_* 经 `WireSession::{prepare,exec_prepared}`；
+  参数占位符、类型推断与结果列描述；
+- 取消：查询/行循环轮询 `cancel_token()`，命中返回 `57014`；PG CancelRequest / timeout
+  由 wire 层注入；
+- 错误：SQLSTATE 语义错误（42601/42P01/42703/42P07/23505/23502/0A000/57014 等），
+  默认不静默降级。
+
+明确未承诺（失败关闭或后续工作）：
+
+- 存储仅在内存中，进程重启即清空；无持久化/WAL/索引/查询优化器；
+- CHECK/FOREIGN KEY/复杂 DDL、CTE/子查询/集合运算/窗口/存储过程/COPY/LISTEN 等
+  归一化阶段显式 `0A000` 或语句不支持；
+- 大结果集流式/背压、真正的分布式取消、mTLS/SNI/证书热轮换（ADR-003 v1 范围外）；
+- 认证仅 trust/明文/native password（SCRAM/OIDC 未接）。

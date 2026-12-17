@@ -8,7 +8,7 @@
 
 use std::io::{Read, Write};
 use std::net::Shutdown;
-use std::os::unix::net::UnixStream;
+mod common;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -169,7 +169,7 @@ fn data_row_value(payload: &[u8]) -> String {
 
 #[test]
 fn ssl_request_upgrades_to_tls_and_serves_query() {
-    let (mut raw, server) = UnixStream::pair().expect("pair");
+    let (mut raw, server) = common::socket_pair().expect("pair");
     raw.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
 
@@ -228,7 +228,7 @@ fn ssl_request_upgrades_to_tls_and_serves_query() {
 
 #[test]
 fn tls_handshake_failure_closes_without_panic() {
-    let (mut raw, server) = UnixStream::pair().expect("pair");
+    let (mut raw, server) = common::socket_pair().expect("pair");
     raw.set_read_timeout(Some(Duration::from_secs(3)))
         .expect("timeout");
 

@@ -1,7 +1,8 @@
 //! Wire contract: MySQL OK packet status flags reflect WireSession txn_status.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -44,7 +45,7 @@ impl WireSession for Mock {
     }
 }
 
-fn read_packet(client: &mut UnixStream) -> (u8, Vec<u8>) {
+fn read_packet(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut hdr = [0u8; 4];
     client.read_exact(&mut hdr).expect("header");
     let len = hdr[0] as usize | ((hdr[1] as usize) << 8) | ((hdr[2] as usize) << 16);
@@ -53,7 +54,7 @@ fn read_packet(client: &mut UnixStream) -> (u8, Vec<u8>) {
     (hdr[3], payload)
 }
 
-fn write_packet(client: &mut UnixStream, seq: u8, payload: &[u8]) {
+fn write_packet(client: &mut TcpStream, seq: u8, payload: &[u8]) {
     let mut f = Vec::new();
     f.extend_from_slice(&(payload.len() as u32).to_le_bytes()[..3]);
     f.push(seq);
@@ -61,7 +62,7 @@ fn write_packet(client: &mut UnixStream, seq: u8, payload: &[u8]) {
     client.write_all(&f).expect("write");
 }
 
-fn handshake(client: &mut UnixStream) {
+fn handshake(client: &mut TcpStream) {
     let (_seq, _greeting) = read_packet(client);
     let caps = CLIENT_PROTOCOL_41 | CLIENT_SECURE_CONNECTION;
     let mut p = Vec::new();
@@ -85,7 +86,7 @@ fn status_of(ok: &[u8]) -> u16 {
 
 #[test]
 fn ok_status_reflects_begin_commit() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");

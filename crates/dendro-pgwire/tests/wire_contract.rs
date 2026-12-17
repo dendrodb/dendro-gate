@@ -1,7 +1,8 @@
 //! Wire contract tests mapped to `dendro-ir/spec/wire.allium`.
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::thread;
 
 use dendro_pgwire::codec::PgStream;
@@ -29,7 +30,7 @@ fn startup_frame(user: &str, database: &str) -> Vec<u8> {
 
 #[test]
 fn ssl_request_is_answered_before_startup() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");
@@ -54,7 +55,7 @@ fn ssl_request_is_answered_before_startup() {
 
 #[test]
 fn cancel_request_closes_without_ready_for_query() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");
@@ -164,7 +165,7 @@ fn execute_frame(portal: &str) -> Vec<u8> {
     fe(b'E', p)
 }
 
-fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
+fn read_frame(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut head = [0u8; 5];
     client.read_exact(&mut head).expect("header");
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
@@ -173,7 +174,7 @@ fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
     (head[0], payload)
 }
 
-fn read_until(client: &mut UnixStream, tag: u8) -> Vec<u8> {
+fn read_until(client: &mut TcpStream, tag: u8) -> Vec<u8> {
     loop {
         let (got, payload) = read_frame(client);
         if got == tag {
@@ -182,7 +183,7 @@ fn read_until(client: &mut UnixStream, tag: u8) -> Vec<u8> {
     }
 }
 
-fn read_tags_until_ready(client: &mut UnixStream) -> Vec<u8> {
+fn read_tags_until_ready(client: &mut TcpStream) -> Vec<u8> {
     let mut tags = Vec::new();
     loop {
         let (got, _payload) = read_frame(client);
@@ -200,13 +201,13 @@ fn sync_frame() -> Vec<u8> {
 fn start_session(
     txn: u8,
 ) -> (
-    UnixStream,
+    TcpStream,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
     Arc<AtomicUsize>,
     thread::JoinHandle<()>,
 ) {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");

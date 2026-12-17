@@ -5,11 +5,13 @@
 - 基线：`main` @ `13fd549`（2026-12-11）
 - 一般问题见 [TODO.md](TODO.md)
 
-- [ ] **SA1 wire 与 engine 的边界**
-  - 现状：`WireSession` 定义执行契约，但 engine 实现在其它仓且当前未消费 dendro-ir；
-    pgwire/mywire 只做字节 ↔ AST/结果集。
-  - 方向：ADR 明确 wire（本仓）→ 前端/lowering（本仓）→ engine（谁？）的 canonical 边界。
-  - 验收：依赖图 + 端到端 conformance + 版本矩阵。
+- [x] **SA1 wire 与 engine 的边界（2026-12-17 参考闭环）**
+  - 边界：`dendro-sql` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = 协议编解码；
+    `dendro-parse::statement` = PG/MySQL 归一化 Statement AST（纯前端，无 IO）；
+    `dendro-gateway` = 服务装配 + 参考 `WireSession` 内存引擎（可经
+    `start_with_factory` 注入其它引擎）。
+  - 验收：gate workspace 全量测试 + psql CRUD/\bind 冒烟 + Windows CI；版本矩阵
+    仍按 SQ11 跟踪。
 
 - [ ] **SA2 流式执行与背压**
   - 现状：扩展协议支持 wire 级 PortalSuspended（2026-12-12）：首次 Execute
@@ -31,8 +33,9 @@
     客户端证书（mTLS）、证书热轮换明确在 v1 范围外，不再是未决项。
   - 未决：TLS 终止位置（gateway vs caller）、与 OIDC/SCRAM 的组合；
     认证仍是 trust/cleartext 配置。
-  - 验收：TLS+认证+查询端到端（PG 见 TODO SQ2，MySQL 见 TODO SQ19；均只覆盖
-    rustls 客户端 over UnixStream）；psql/mysql client/JDBC 冒烟与配置文档待补。
+  - 进展（2026-12-17）：CLI 支持 `--tls-cert/--tls-key` 与 `--pg-password`/
+    `--mysql-password`；测试改为跨平台回环 TCP；psql 已对真实网关 CLI 做 CRUD/
+    \bind 冒烟。仍需真实 psql TLS/mysql client/JDBC TLS 冒烟与配置文档验证。
 
 - [ ] **SA4 多租户与资源治理**
   - 现状：`ConnGuard` 仅连接数；配额/审计/metrics/SLO 未闭环。
@@ -52,8 +55,9 @@
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**
-  - 现状：`dendro-gate` 同时含 SQL 前端与 wire；名字无法表达“gateway”定位。
-  - 方向：确认新名（dendro-gate/sqlgate/sqlwg），并固定“wire+frontend gateway”边界。
+  - 现状：gate 已收口为 wire-only core + `dendro-gateway` 装配/参考引擎；
+    “wire+frontend gateway” 改为 “wire + server assembly + pluggable engine”。
+  - 方向：确认新名（dendro-gate/sqlgate/sqlwg）。
   - 验收：ADR + 全仓引用更新。
 
 - [ ] **SA7 取消与超时的引擎契约**
@@ -111,3 +115,11 @@
     `Cargo.toml` 无任何 SQL parser 依赖。
   - 解析/IR/e2e/oracle 全在 dendro-parse（IR 定义在 dendro-ir）；gate workspace
     24 套件 163 通过零失败。
+
+- [x] **SA12 — 可部署网关与 Windows 兼容**（2026-12-17）
+  - `crates/dendro-gateway`：`MemoryDatabase`/`GatewaySession` 参考引擎、
+    `GatewayConfig`/`start_with_factory`/`start_with_shutdown` 服务装配、
+    `dendro-gate` CLI（参数/环境变量、TLS、认证、连接上限、语句超时、Ctrl-C）。
+  - `serve_listener_with_shutdown`（PG/MySQL）：跨平台非阻塞 accept 轮询；
+    wire 测试全部改用回环 TCP `socket_pair`，无 `UnixStream`/Unix-only 测试依赖；
+    CI 增加 `windows-latest` 矩阵；`spec/gateway.allium` 通过 check/analyse。

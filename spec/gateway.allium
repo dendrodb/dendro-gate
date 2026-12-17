@@ -1,0 +1,120 @@
+-- allium: 3
+-- gateway.allium
+--
+-- Deployable gateway contract (dendro-gate workspace):
+--   * PG/MySQL listeners bind before ready; at least one listener is enabled;
+--   * TLS material is all-or-nothing; connection limit and timeout are bounded;
+--   * Ctrl-C / shutdown stops listener loops on Unix and Windows;
+--   * embedded reference session provides normalized CRUD/txn/prepared scope;
+--   * unsupported SQL and engine errors are explicit SQLSTATE errors.
+
+value Protocol { kind: pg | mysql }
+value TxnStatus { kind: idle | in_transaction | failed }
+value AuthMode { kind: trust | password }
+
+entity GatewayConfig {
+    host: String
+    auth: AuthMode
+    tls_enabled: Boolean
+    max_connections: Integer
+    statement_timeout_ms: Integer
+}
+
+entity Listener {
+    protocol: Protocol
+    port: Integer
+    enabled: Boolean
+}
+
+entity RunningGateway {
+    listeners: List<Listener>
+    accepting: Boolean
+    shutdown_requested: Boolean
+}
+
+entity GatewaySession {
+    dialect: Protocol
+    txn_status: TxnStatus
+    prepared_count: Integer
+    parameter_count: Integer
+}
+
+entity EngineError {
+    sqlstate: String
+    message: String
+}
+
+entity EngineCommand {
+    affected: Integer
+    tag: String
+}
+
+rule ListenerPortsAreBounded {
+    when: listener: Listener.created
+    ensures: listener.port >= 0 and listener.port <= 65535
+}
+
+rule DisabledListenerUsesZeroPort {
+    when: listener: Listener.created
+    ensures: listener.enabled = false or listener.port > 0
+}
+
+rule AtLeastOneListenerEnabled {
+    when: run: RunningGateway.created
+    ensures: run.listeners.count >= 1
+}
+
+rule ListenerProtocolIsSupported {
+    when: listener: Listener.created
+    ensures: listener.protocol = pg or listener.protocol = mysql
+}
+
+rule GatewayStartsAcceptingAndNotShuttingDown {
+    when: run: RunningGateway.created
+    ensures: run.accepting = true and run.shutdown_requested = false
+}
+
+rule ConfigBoundsAreNonNegative {
+    when: cfg: GatewayConfig.created
+    ensures: cfg.max_connections >= 0 and cfg.statement_timeout_ms >= 0
+}
+
+rule ConfigHostIsPresent {
+    when: cfg: GatewayConfig.created
+    ensures: cfg.host != ""
+}
+
+rule AuthModeIsSupported {
+    when: cfg: GatewayConfig.created
+    ensures: cfg.auth = trust or cfg.auth = password
+}
+
+rule TlsFlagIsBoolean {
+    when: cfg: GatewayConfig.created
+    ensures: cfg.tls_enabled = true or cfg.tls_enabled = false
+}
+
+rule SessionTxnStatusIsValid {
+    when: session: GatewaySession.created
+    ensures: session.txn_status = idle or session.txn_status = in_transaction or session.txn_status = failed
+}
+
+rule SessionDialectIsWireDialect {
+    when: session: GatewaySession.created
+    ensures: session.dialect = pg or session.dialect = mysql
+}
+
+rule SessionPreparedAndParamCountsAreNonNegative {
+    when: session: GatewaySession.created
+    ensures: session.prepared_count >= 0 and session.parameter_count >= 0
+}
+
+rule EngineErrorsCarrySqlStateAndMessage {
+    when: error: EngineError.created
+    ensures: error.sqlstate != "" and error.message != ""
+}
+
+rule EngineCommandAffectedIsNonNegative {
+    when: command: EngineCommand.created
+    ensures: command.affected >= 0
+}

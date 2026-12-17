@@ -1,7 +1,8 @@
 //! COPY/LISTEN/NOTIFY are explicitly rejected with 0A000 (simple + extended).
 
 use std::io::{Read, Write};
-use std::os::unix::net::UnixStream;
+use std::net::TcpStream;
+mod common;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
@@ -31,7 +32,7 @@ impl WireSession for Mock {
     fn close_prepared(&mut self, _n: &str) {}
 }
 
-fn read_frame(client: &mut UnixStream) -> (u8, Vec<u8>) {
+fn read_frame(client: &mut TcpStream) -> (u8, Vec<u8>) {
     let mut head = [0u8; 5];
     client.read_exact(&mut head).expect("header");
     let len = u32::from_be_bytes([head[1], head[2], head[3], head[4]]) as usize;
@@ -83,7 +84,7 @@ fn error_code(payload: &[u8]) -> String {
 
 #[test]
 fn copy_and_notify_are_rejected_before_engine() {
-    let (mut client, server) = UnixStream::pair().expect("pair");
+    let (mut client, server) = common::socket_pair().expect("pair");
     client
         .set_read_timeout(Some(std::time::Duration::from_secs(2)))
         .expect("timeout");
