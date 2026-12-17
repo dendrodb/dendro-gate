@@ -642,6 +642,64 @@ impl PgStream {
         Ok(Some(msg))
     }
 
+    /// 读一条后端消息的原始 tag + body（客户端语义用）。
+    /// 干净 EOF 返回 None。
+    pub fn read_raw_message(&mut self) -> io::Result<Option<(u8, Vec<u8>)>> {
+        let Some(tag) = self.read_byte()? else {
+            return Ok(None);
+        };
+        let mut lenb = [0u8; 4];
+        self.read_exact(&mut lenb)?;
+        let len = i32::from_be_bytes(lenb) as usize;
+        if !(4..=MAX_MESSAGE_LENGTH).contains(&len) {
+            return Err(protocol_error(format!("invalid message length {len}")));
+        }
+        let mut body = vec![0u8; len - 4];
+        self.read_exact(&mut body)?;
+        Ok(Some((tag, body)))
+    }
+
+    /// 写一条前端消息到输出缓冲（不冲刷）。
+    pub fn send_frontend(&mut self, tag: u8, body: &[u8]) {
+        self.wbuf.put_u8(tag);
+        self.wbuf.extend_from_slice(&((body.len() as i32 + 4).to_be_bytes()));
+        self.wbuf.extend_from_slice(body);
+    }
+
+    /// 读一个裸字节（SSLRequest 应答 'S'/'N' 用）。
+    pub fn read_raw_byte(&mut self) -> io::Result<Option<u8>> {
+        self.read_byte()
+    }
+
+    /// 客户端 TLS 升级：SSLRequest 收到 'S' 后把明文流替换为 rustls 客户端流。
+    pub fn upgrade_tls_client(
+        &mut self,
+        config: Arc<rustls::ClientConfig>,
+        server_name: rustls::pki_types::ServerName<'static>,
+    ) -> io::Result<()> {
+        self.flush()?;
+        let buffered = self.r.buffer().to_vec();
+        let placeholder = BufReader::with_capacity(0, BoxedIo(Box::new(NullIo)));
+        let old = std::mem::replace(&mut self.r, placeholder);
+        let mut inner: Box<dyn ReadWrite + Send> = old.into_inner().0;
+        if !buffered.is_empty() {
+            inner = Box::new(PrefixedIo {
+                prefix: buffered,
+                pos: 0,
+                inner,
+            });
+        }
+        let conn = rustls::ClientConnection::new(config, server_name).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("TLS client config rejected: {e}"),
+            )
+        })?;
+        let tls = rustls::StreamOwned::new(conn, BoxedIo(inner));
+        self.r = BufReader::with_capacity(16 * 1024, BoxedIo(Box::new(tls)));
+        Ok(())
+    }
+
     /// 写一个原始字节（SSLRequest 的 'N'/'S' 应答没有长度前缀）
     pub fn write_raw(&mut self, bytes: &[u8]) {
         self.wbuf.extend_from_slice(bytes);

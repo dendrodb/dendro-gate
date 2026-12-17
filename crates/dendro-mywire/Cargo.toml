@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 dendro-ir = { workspace = true }
+ring = "0.17"
 sha1 = "0.10"
 tracing = "0.1"
 # 可选 TLS 终止（SQ19）：ring 后端，显式关闭默认 feature 以避免引入 aws-lc-rs

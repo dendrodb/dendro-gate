@@ -316,6 +316,7 @@ name = "dendro-mywire"
 version = "0.1.0"
 dependencies = [
  "dendro-ir",
+ "ring",
  "rustls 0.23.49",
  "rustls-pemfile 2.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "sha1",
@@ -354,6 +355,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "dendro-ir",
+ "ring",
  "rustls 0.23.49",
  "rustls-pemfile 2.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tracing",
@@ -364,7 +366,9 @@ name = "dendro-session"
 version = "0.1.0"
 dependencies = [
  "dendro-ir",
+ "dendro-mywire",
  "dendro-parse",
+ "dendro-pgwire",
 ]
 
 [[package]]

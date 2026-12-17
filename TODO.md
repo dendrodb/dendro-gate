@@ -75,6 +75,19 @@
   - 现状：未实现。需明确产品是否支持；若不支持，返回明确 unsupported。
   - 验收：范围 ADR + 错误行为测试。
 
+- [x] **SQ23 SQL proxy：wire client + session pool + auth 抽象（2026-12-17）**
+  - 完成：`dendro-pgwire` / `dendro-mywire` 增加 client 语义与认证钩子
+    （PG cleartext/MD5/SCRAM-SHA-256 + Simple/Extended/Cancel；MySQL v10 +
+    native password/AuthSwitch + COM_QUERY/prepared/reset/KILL）；
+    `dendro-session` 增加 `AuthProvider`/`StaticPasswordAuth`、
+    `ConnectionPool`（max/idle/acquire_timeout、归还 reset、失败丢弃）与
+    `ProxySession`（同方言转发，不匹配 0A000）；`dendro-gateway` 增加
+    `pg_backend`/`mysql_backend`/pool/认证配置与 CLI 参数。
+  - 测试：`tests/proxy.rs`（PG/MySQL 端到端代理 + 前后端认证 + prepared）、
+    `crates/dendro-session/tests/pool.rs`（池复用/超时/统计/跨方言拒绝/认证适配）。
+  - 范围：不处理跨数据库类型 SQL 改写/翻译；显式 `0A000`。
+  - 验收：同方言代理查询/DDL/DML/prepared/事务/认证通过；全量测试与 Windows 检查通过。
+
 ## P1 — 前端与协议完整性
 
 - [x] **SQ7 WS1：dendro-parse AST → Plan IR lowering**（2026-12-17 收口）

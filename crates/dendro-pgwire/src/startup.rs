@@ -157,18 +157,26 @@ pub fn handshake(
                 };
 
                 // 认证：None=trust；Some=cleartext（SPEC 10 §8）
-                if let Some(expected) = cfg.password.as_deref() {
+                let need_password = cfg.authenticator.is_some() || cfg.password.is_some();
+                if need_password {
                     pg.send(&BeMessage::AuthenticationCleartextPassword);
                     pg.flush()?;
                     match pg.read_message()? {
-                        Some(FeMessage::PasswordMessage(pw)) if pw == expected => {}
-                        Some(FeMessage::PasswordMessage(_)) => {
-                            pg.send(&error::fatal_response(
-                                codes::INVALID_PASSWORD,
-                                format!("password authentication failed for user \"{user}\""),
-                            ));
-                            pg.flush()?;
-                            return Ok(None);
+                        Some(FeMessage::PasswordMessage(pw)) => {
+                            let database = params.get("database").map(String::as_str);
+                            let ok = if let Some(auth) = &cfg.authenticator {
+                                auth.verify(&user, database, &pw)
+                            } else {
+                                cfg.password.as_deref() == Some(pw.as_str())
+                            };
+                            if !ok {
+                                pg.send(&error::fatal_response(
+                                    codes::INVALID_PASSWORD,
+                                    format!("password authentication failed for user \"{user}\""),
+                                ));
+                                pg.flush()?;
+                                return Ok(None);
+                            }
                         }
                         _ => {
                             pg.send(&error::fatal_response(

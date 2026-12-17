@@ -8,10 +8,16 @@
 
 - 仓库根 `dendro-gateway`：可部署网关装配（`dendro-gateway` CLI、监听生命周期、
   TLS/认证、服务组合与可注入 `SessionFactory`）；依赖协议 crates 与参考会话；
-- `crates/dendro-pgwire` / `crates/dendro-mywire`：pgwire / mywire 协议实现与驱动冒烟；
+- `crates/dendro-pgwire` / `crates/dendro-mywire`：双向 wire 协议实现——server 端
+  （握手/认证/查询/预编译/取消/取消超时）与 client 端（上游连接/认证/查询/扩展或
+  prepared/取消）；
 - `crates/dendro-session`：参考内存会话运行时 `dendro-session`（catalog、DDL/DML/查询、
-  事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA）；
-  命名为 `session` 而非过宽的 `engine` 或 `frontend`。部署与 Windows 说明见
+  事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA），并提供
+  认证抽象 `AuthProvider`/`StaticPasswordAuth`、后端连接池 `ConnectionPool` 与同方言
+  代理会话 `ProxySession`；
+- **Proxy 模式**：`--pg-backend` / `--mysql-backend` 将对应监听代理到同方言上游
+  数据库（使用会话连接池与上游认证），跨数据库类型的 SQL 改写/翻译暂不支持，
+  proxy 会话对不匹配方言显式返回 `0A000`。部署与 Windows 说明见
   [docs/GATEWAY.md](docs/GATEWAY.md)。
 
 ```sh

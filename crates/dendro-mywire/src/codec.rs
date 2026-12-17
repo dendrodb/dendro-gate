@@ -111,6 +111,10 @@ impl<'a> Reader<'a> {
         self.pos >= self.buf.len()
     }
 
+    pub fn position(&self) -> usize {
+        self.pos
+    }
+
     pub fn take(&mut self, n: usize) -> Result<&'a [u8], Truncated> {
         let end = self.pos.checked_add(n).ok_or(Truncated)?;
         if end > self.buf.len() {
@@ -216,6 +220,7 @@ const STAGE_FLUSH_LIMIT: usize = 1 << 20;
 enum Inner<T: Read + Write> {
     Plain(Option<T>),
     Tls(Box<rustls::StreamOwned<rustls::ServerConnection, T>>),
+    ClientTls(Box<rustls::StreamOwned<rustls::ClientConnection, T>>),
 }
 
 fn already_upgraded() -> io::Error {
@@ -228,6 +233,7 @@ impl<T: Read + Write> Read for Inner<T> {
             Inner::Plain(Some(s)) => s.read(buf),
             Inner::Plain(None) => Err(already_upgraded()),
             Inner::Tls(s) => s.read(buf),
+            Inner::ClientTls(s) => s.read(buf),
         }
     }
 }
@@ -238,6 +244,7 @@ impl<T: Read + Write> Write for Inner<T> {
             Inner::Plain(Some(s)) => s.write(buf),
             Inner::Plain(None) => Err(already_upgraded()),
             Inner::Tls(s) => s.write(buf),
+            Inner::ClientTls(s) => s.write(buf),
         }
     }
 
@@ -246,6 +253,7 @@ impl<T: Read + Write> Write for Inner<T> {
             Inner::Plain(Some(s)) => s.flush(),
             Inner::Plain(None) => Ok(()),
             Inner::Tls(s) => s.flush(),
+            Inner::ClientTls(s) => s.flush(),
         }
     }
 }
@@ -296,6 +304,39 @@ impl<T: Read + Write> WireIo<T> {
             )
         })?;
         self.inner = Inner::Tls(Box::new(rustls::StreamOwned::new(conn, plain)));
+        Ok(())
+    }
+
+    /// 重置 sequence_id（客户端每条命令从 0 开始）。
+    pub fn reset_seq(&mut self) {
+        self.seq = 0;
+    }
+
+    /// 客户端 TLS 升级：SSLRequest 之后立即在同一连接上建立 rustls 客户端流
+    /// （MySQL 协议无文本应答字节）。
+    pub fn upgrade_tls_client(
+        &mut self,
+        config: Arc<rustls::ClientConfig>,
+        server_name: rustls::pki_types::ServerName<'static>,
+    ) -> io::Result<()> {
+        self.flush()?;
+        let plain = match std::mem::replace(&mut self.inner, Inner::Plain(None)) {
+            Inner::Plain(Some(s)) => s,
+            other => {
+                self.inner = other;
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "stream already upgraded to TLS",
+                ));
+            }
+        };
+        let conn = rustls::ClientConnection::new(config, server_name).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("TLS client config rejected: {e}"),
+            )
+        })?;
+        self.inner = Inner::ClientTls(Box::new(rustls::StreamOwned::new(conn, plain)));
         Ok(())
     }
 

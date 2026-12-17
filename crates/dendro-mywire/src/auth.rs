@@ -7,6 +7,37 @@ use sha1::{Digest, Sha1};
 
 /// 本服务端唯一宣告/接受的认证插件名
 pub const NATIVE: &str = "mysql_native_password";
+/// MySQL 8 默认认证插件（客户端支持 fast-auth / TLS full-auth）。
+pub const CACHING_SHA2: &str = "caching_sha2_password";
+
+/// 服务端认证抽象：按 user/database 取得明文口令（`None` 拒绝登录）。
+/// `MyConfig::password` 是单口令便捷配置；配置 provider 时优先使用它。
+pub trait CredentialStore: Send + Sync {
+    fn password_for(&self, user: &str, database: Option<&str>) -> Option<String>;
+    /// Trust mode: accept connections without checking a password token.
+    fn trust_all(&self) -> bool {
+        false
+    }
+}
+
+/// 静态单口令 provider（所有用户共享同一口令；忽略用户名/库名）。
+pub struct StaticPasswordStore {
+    password: String,
+}
+
+impl StaticPasswordStore {
+    pub fn new(password: impl Into<String>) -> Self {
+        Self {
+            password: password.into(),
+        }
+    }
+}
+
+impl CredentialStore for StaticPasswordStore {
+    fn password_for(&self, _user: &str, _database: Option<&str>) -> Option<String> {
+        Some(self.password.clone())
+    }
+}
 
 /// 计算客户端应回的 token：`SHA1(p) XOR SHA1(scramble ‖ SHA1(SHA1(p)))`
 pub fn scramble_token(password: &str, scramble: &[u8]) -> [u8; 20] {
@@ -26,6 +57,23 @@ pub fn scramble_token(password: &str, scramble: &[u8]) -> [u8; 20] {
 /// 校验客户端 token 是否与 cfg.password 匹配
 pub fn verify_native(password: &str, scramble: &[u8; 20], token: &[u8]) -> bool {
     token == scramble_token(password, scramble)
+}
+
+/// caching_sha2_password fast-auth token:
+/// `SHA256(password) XOR SHA256(SHA256(SHA256(password)) || scramble)`.
+pub fn scramble_sha256_token(password: &str, scramble: &[u8]) -> [u8; 32] {
+    let stage1 = ring::digest::digest(&ring::digest::SHA256, password.as_bytes());
+    let stage1_bytes = stage1.as_ref();
+    let stage2 = ring::digest::digest(&ring::digest::SHA256, stage1_bytes);
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(stage2.as_ref());
+    ctx.update(scramble);
+    let stage3 = ctx.finish();
+    let mut out = [0u8; 32];
+    for i in 0..32 {
+        out[i] = stage1_bytes[i] ^ stage3.as_ref()[i];
+    }
+    out
 }
 
 /// 生成 20B 随机 scramble（握手 auth-plugin-data-part-1 8B + part-2 12B + 0x00）。

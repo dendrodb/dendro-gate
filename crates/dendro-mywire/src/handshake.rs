@@ -194,17 +194,21 @@ fn reject<T: Read + Write>(
     Ok(None)
 }
 
-/// 完整握手 + 认证。返回 `false` = 认证失败/客户端提前离开（ERR 已写、连接应关闭）。
-pub fn handshake<T: Read + Write>(io: &mut WireIo<T>, cfg: &MyConfig) -> io::Result<bool> {
+/// 完整握手 + 认证（返回连接 id；`None` = 失败/提前离开，ERR 已写）。
+pub fn handshake_with_id<T: Read + Write>(
+    io: &mut WireIo<T>,
+    cfg: &MyConfig,
+) -> io::Result<Option<u32>> {
+    let conn_id = next_conn_id();
     let scramble = auth::new_scramble();
-    io.write_packet(&greeting_packet(cfg, next_conn_id(), &scramble))?;
+    io.write_packet(&greeting_packet(cfg, conn_id, &scramble))?;
     io.flush()?;
 
     let Some(pkt) = io.read_packet(cfg.max_allowed_packet)? else {
-        return Ok(false);
+        return Ok(None);
     };
     let Some(hs) = read_handshake_response(io, cfg, &pkt.payload)? else {
-        return Ok(false);
+        return Ok(None);
     };
 
     // 认证 token：插件名不匹配（如客户端默认 caching_sha2_password）→ AuthSwitchRequest
@@ -215,20 +219,39 @@ pub fn handshake<T: Read + Write>(io: &mut WireIo<T>, cfg: &MyConfig) -> io::Res
         io.flush()?;
         match io.read_packet(cfg.max_allowed_packet)? {
             Some(p) => p.payload,
-            None => return Ok(false),
+            None => return Ok(None),
         }
     };
 
-    // cfg.password：None/空串 = 放行；Some = native password 校验
-    let expect = cfg.password.as_deref().filter(|p| !p.is_empty());
-    let ok = match expect {
-        None => true,
-        Some(pw) => auth::verify_native(pw, &scramble, &token),
+    // 认证：credential_store 优先；否则 cfg.password（None/空串 = 放行）
+    let (expect, ok) = if let Some(store) = &cfg.credential_store {
+        if store.trust_all() {
+            (None, true)
+        } else {
+            match store.password_for(&hs.username, hs.database.as_deref()) {
+                Some(pw) => {
+                    let ok = if pw.is_empty() {
+                        token.is_empty()
+                    } else {
+                        auth::verify_native(&pw, &scramble, &token)
+                    };
+                    (Some(pw), ok)
+                }
+                None => (None, false),
+            }
+        }
+    } else {
+        let expect = cfg.password.as_deref().filter(|p| !p.is_empty());
+        let ok = match expect {
+            None => true,
+            Some(pw) => auth::verify_native(pw, &scramble, &token),
+        };
+        (expect.map(str::to_string), ok)
     };
     if ok {
         io.write_packet(&ok_packet(0, 0, SERVER_STATUS_AUTOCOMMIT, None))?;
         io.flush()?;
-        Ok(true)
+        Ok(Some(conn_id))
     } else {
         // ER_ACCESS_DENIED_ERROR
         io.write_packet(&err_packet(
@@ -241,8 +264,13 @@ pub fn handshake<T: Read + Write>(io: &mut WireIo<T>, cfg: &MyConfig) -> io::Res
             ),
         ))?;
         io.flush()?;
-        Ok(false)
+        Ok(None)
     }
+}
+
+/// 完整握手 + 认证。返回 `false` = 认证失败/客户端提前离开（ERR 已写、连接应关闭）。
+pub fn handshake<T: Read + Write>(io: &mut WireIo<T>, cfg: &MyConfig) -> io::Result<bool> {
+    Ok(handshake_with_id(io, cfg)?.is_some())
 }
 
 #[cfg(test)]

@@ -30,6 +30,7 @@
 #![deny(unsafe_code)]
 
 pub mod cancel;
+pub mod client;
 pub mod codec;
 pub mod error;
 pub mod extended;
@@ -58,13 +59,21 @@ use dendro_ir::wire::{ConnSession, WireSession};
 /// 每连接一个会话的工厂（生产由 dendro-core `Database` 适配；测试注入 mock）。
 pub type SessionFactory = Arc<dyn Fn() -> Box<dyn WireSession> + Send + Sync>;
 
+/// 服务端 cleartext 认证抽象：实现方按 user/database 校验明文口令。
+/// `PgConfig::password` 是单口令便捷配置；提供 `authenticator` 时优先使用它。
+pub trait PasswordAuthenticator: Send + Sync {
+    fn verify(&self, user: &str, database: Option<&str>, password: &str) -> bool;
+}
+
 use crate::codec::{FeMessage, PgStream};
 
 /// 连接级配置（SPEC 10 §8：认证 trust / cleartext）
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct PgConfig {
     /// Some → AuthenticationCleartextPassword 流程；None → trust
     pub password: Option<String>,
+    /// 可插拔认证器（优先于 `password`）。
+    pub authenticator: Option<Arc<dyn PasswordAuthenticator>>,
     /// 连接数守卫（S-3）：超限回 FATAL 53300 后断开；None = 不限。
     /// 由服务器装配提供（PG/MySQL 共享同一计数器）
     pub conn_guard: Option<std::sync::Arc<dendro_ir::wire::ConnGuard>>,
@@ -83,11 +92,24 @@ pub struct PgConfig {
     pub statement_timeout: Option<std::time::Duration>,
 }
 
+impl std::fmt::Debug for PgConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PgConfig")
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("authenticator", &self.authenticator.is_some())
+            .field("conn_guard", &self.conn_guard.is_some())
+            .field("tls", &self.tls.is_some())
+            .field("statement_timeout", &self.statement_timeout)
+            .finish()
+    }
+}
+
 impl PgConfig {
     /// trust 认证 + 无连接守卫 + 无 TLS + 无语句超时
     pub fn trust() -> Self {
         Self {
             password: None,
+            authenticator: None,
             conn_guard: None,
             tls: None,
             statement_timeout: None,
@@ -160,7 +182,7 @@ pub fn serve_listener_with_shutdown(
 ) -> io::Result<()> {
     listener.set_nonblocking(true)?;
     let addr = listener.local_addr()?;
-    tracing::info!(%addr, auth = %if cfg.password.is_some() { "cleartext" } else { "trust" }, "dendro-pgwire: listening");
+    tracing::info!(%addr, auth = %if cfg.password.is_some() || cfg.authenticator.is_some() { "cleartext" } else { "trust" }, "dendro-pgwire: listening");
     while !shutdown.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, _)) => {

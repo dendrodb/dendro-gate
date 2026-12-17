@@ -24,6 +24,7 @@
 //! HandshakeResponse41 与命令循环走 TLS；未配置时保持 ERR 1043 行为。
 
 pub mod auth;
+pub mod client;
 pub mod codec;
 pub mod column_def;
 pub mod handshake;
@@ -35,17 +36,110 @@ pub mod tls;
 pub use rustls;
 
 use dendro_ir::wire::{ConnSession, WireSession};
+use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+/// In-process MySQL connection-id cancel registry (KILL QUERY <id>).
+struct CancelEntry {
+    token: Arc<AtomicBool>,
+    in_flight: bool,
+}
+
+struct CancelRegistration {
+    conn_id: u32,
+}
+
+impl Drop for CancelRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut map) = cancel_registry().lock() {
+            map.remove(&self.conn_id);
+        }
+    }
+}
+
+fn cancel_registry() -> &'static Mutex<HashMap<u32, CancelEntry>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<u32, CancelEntry>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_cancel(conn_id: u32, token: Arc<AtomicBool>) -> CancelRegistration {
+    cancel_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(
+            conn_id,
+            CancelEntry {
+                token,
+                in_flight: false,
+            },
+        );
+    CancelRegistration { conn_id }
+}
+
+fn begin_command(conn_id: u32) {
+    if let Some(entry) = cancel_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_mut(&conn_id)
+    {
+        entry.in_flight = true;
+        entry.token.store(false, Ordering::SeqCst);
+    }
+}
+
+fn end_command(conn_id: u32) {
+    if let Some(entry) = cancel_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .get_mut(&conn_id)
+    {
+        entry.in_flight = false;
+        entry.token.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Set the cancel token for `conn_id` only when that connection is executing.
+pub fn cancel_by_connection_id(conn_id: u32) -> bool {
+    let mut map = cancel_registry()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    match map.get_mut(&conn_id) {
+        Some(entry) if entry.in_flight => {
+            entry.token.store(true, Ordering::SeqCst);
+            true
+        }
+        _ => false,
+    }
+}
+
+/// Recognize `KILL QUERY <id>` / `KILL <id>` COM_QUERY payloads.
+fn parse_kill_query(payload: &[u8]) -> Option<u32> {
+    if payload.first() != Some(&0x03) {
+        return None;
+    }
+    let sql = std::str::from_utf8(&payload[1..]).ok()?.trim();
+    let upper = sql.to_ascii_uppercase();
+    let rest = if let Some(rest) = upper.strip_prefix("KILL QUERY") {
+        rest.trim()
+    } else if let Some(rest) = upper.strip_prefix("KILL") {
+        rest.trim()
+    } else {
+        return None;
+    };
+    rest.parse::<u32>().ok()
+}
+
 /// 服务端配置
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct MyConfig {
     /// `None`/空串 = 任意口令放行；`Some(pw)` = 校验 mysql_native_password
     pub password: Option<String>,
+    /// 可插拔认证存储（优先于 `password`）。
+    pub credential_store: Option<Arc<dyn auth::CredentialStore>>,
     /// 握手中的 server version 字符串
     pub server_version: String,
     /// 读侧单逻辑包上限；超限回 ERR 1153 "08S01" 后断开
@@ -58,10 +152,24 @@ pub struct MyConfig {
     pub tls: Option<Arc<rustls::ServerConfig>>,
 }
 
+impl std::fmt::Debug for MyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MyConfig")
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("credential_store", &self.credential_store.is_some())
+            .field("server_version", &self.server_version)
+            .field("max_allowed_packet", &self.max_allowed_packet)
+            .field("conn_guard", &self.conn_guard.is_some())
+            .field("tls", &self.tls.is_some())
+            .finish()
+    }
+}
+
 impl Default for MyConfig {
     fn default() -> Self {
         Self {
             password: None,
+            credential_store: None,
             server_version: "8.0.36-dendro".to_string(),
             max_allowed_packet: codec::DEFAULT_MAX_ALLOWED_PACKET,
             conn_guard: None,
@@ -88,15 +196,37 @@ pub fn handle_connection<T: Read + Write>(
     sess.set_dialect(dendro_ir::wire::SqlDialect::MySql);
     let mut io = codec::WireIo::new(stream);
     // SPEC 06 §3：greeting(seq 0) → HandshakeResponse41 → 校验 → OK / ERR(断开)
-    if !handshake::handshake(&mut io, &cfg)? {
+    let Some(conn_id) = handshake::handshake_with_id(&mut io, &cfg)? else {
         return Ok(());
-    }
+    };
+    let _cancel_reg = register_cancel(conn_id, sess.cancel_token());
     // 每连接一张预编译语句表（stmt_id 1 起；连接结束随 session 一起丢弃）
     let mut stmts = prepared::PreparedTable::new();
     loop {
         match io.read_packet(cfg.max_allowed_packet) {
             Ok(Some(pkt)) => {
-                let cont = query::dispatch(&mut io, sess.as_mut(), &pkt.payload, &cfg, &mut stmts)?;
+                if let Some(target_id) = parse_kill_query(&pkt.payload) {
+                    let ok = cancel_by_connection_id(target_id);
+                    let resp = if ok {
+                        codec::ok_packet(0, 0, codec::SERVER_STATUS_AUTOCOMMIT, None)
+                    } else {
+                        codec::err_packet(
+                            1094,
+                            "HY000",
+                            &format!("Unknown thread id: {target_id}"),
+                        )
+                    };
+                    io.write_packet(&resp)?;
+                    io.flush()?;
+                    continue;
+                }
+                let cont = {
+                    begin_command(conn_id);
+                    let result =
+                        query::dispatch(&mut io, sess.as_mut(), &pkt.payload, &cfg, &mut stmts);
+                    end_command(conn_id);
+                    result?
+                };
                 io.flush()?;
                 if !cont {
                     return Ok(()); // COM_QUIT / 协议错误

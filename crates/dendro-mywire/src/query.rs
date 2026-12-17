@@ -635,6 +635,7 @@ pub fn map_state(state: &str) -> (u16, &'static str) {
         "3D000" => (1049, "42000"), // ER_BAD_DB_ERROR
         "42000" => (1044, "42000"), // ER_DBACCESS_DENIED_ERROR 兜位
         "58030" => (2013, "08S01"), // CR_SERVER_LOST（IO 类）
+        "57014" => (1317, "70100"), // ER_QUERY_INTERRUPTED
         // completion_unknown（WAL 毒化，P0-D）：MySQL 无对应错误码，
         // code 用 ER_UNKNOWN_ERROR，但 sql_state 原样携带 40003——客户端
         // 可据此区分"结果未知"与普通错误（语义见 SPEC 02 §3.5）

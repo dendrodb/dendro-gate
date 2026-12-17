@@ -13,3 +13,5 @@ path = "src/lib.rs"
 [dependencies]
 dendro-ir = { workspace = true }
 dendro-parse = { workspace = true }
+dendro-pgwire = { path = "../dendro-pgwire" }
+dendro-mywire = { path = "../dendro-mywire" }

@@ -12,13 +12,17 @@ use std::time::Duration;
 
 use dendro_ir::wire::{ConnGuard, WireSession};
 
-use dendro_session::MemoryDatabase;
+use dendro_mywire::client::MyClientConfig;
+use dendro_pgwire::client::PgClientConfig;
+use dendro_session::{
+    BackendConfig, ConnectionPool, MemoryDatabase, PoolConfig,
+};
 
 /// Per-connection session factory shared by PG/MySQL listeners.
 pub type SessionFactory = Arc<dyn Fn() -> Box<dyn WireSession> + Send + Sync>;
 
 /// Deployment configuration for the PG/MySQL gateway.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct GatewayConfig {
     pub host: String,
     /// `0` disables the PG listener.
@@ -34,6 +38,40 @@ pub struct GatewayConfig {
     /// Default PG `statement_timeout` (0 = disabled).
     pub statement_timeout: Option<Duration>,
     pub server_version: String,
+    /// When set, the PG listener proxies to this same-dialect upstream PG
+    /// backend through the session connection pool (no SQL rewriting).
+    pub pg_backend: Option<PgClientConfig>,
+    /// When set, the MySQL listener proxies to this same-dialect upstream
+    /// MySQL backend through the session connection pool (no SQL rewriting).
+    pub mysql_backend: Option<MyClientConfig>,
+    /// Backend connection pool sizing/policy.
+    pub pool: PoolConfig,
+    /// Optional pluggable PG frontend authenticator (overrides `pg_password`).
+    pub pg_authenticator: Option<Arc<dyn dendro_pgwire::PasswordAuthenticator>>,
+    /// Optional pluggable MySQL frontend credential store (overrides `mysql_password`).
+    pub mysql_credential_store: Option<Arc<dyn dendro_mywire::auth::CredentialStore>>,
+}
+
+impl std::fmt::Debug for GatewayConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GatewayConfig")
+            .field("host", &self.host)
+            .field("pg_port", &self.pg_port)
+            .field("mysql_port", &self.mysql_port)
+            .field("pg_password", &self.pg_password.as_ref().map(|_| "<redacted>"))
+            .field("mysql_password", &self.mysql_password.as_ref().map(|_| "<redacted>"))
+            .field("tls_cert", &self.tls_cert)
+            .field("tls_key", &self.tls_key)
+            .field("max_connections", &self.max_connections)
+            .field("statement_timeout", &self.statement_timeout)
+            .field("server_version", &self.server_version)
+            .field("pg_backend", &self.pg_backend.is_some())
+            .field("mysql_backend", &self.mysql_backend.is_some())
+            .field("pool", &self.pool)
+            .field("pg_authenticator", &self.pg_authenticator.is_some())
+            .field("mysql_credential_store", &self.mysql_credential_store.is_some())
+            .finish()
+    }
 }
 
 impl Default for GatewayConfig {
@@ -49,6 +87,11 @@ impl Default for GatewayConfig {
             max_connections: 1000,
             statement_timeout: None,
             server_version: "8.0.36-dendro".to_string(),
+            pg_backend: None,
+            mysql_backend: None,
+            pool: PoolConfig::default(),
+            pg_authenticator: None,
+            mysql_credential_store: None,
         }
     }
 }
@@ -65,6 +108,18 @@ impl GatewayConfig {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "--host must not be empty",
+            ));
+        }
+        if self.pg_backend.is_some() && self.pg_port == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--pg-backend requires --pg-port > 0",
+            ));
+        }
+        if self.mysql_backend.is_some() && self.mysql_port == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "--mysql-backend requires --mysql-port > 0",
             ));
         }
         match (&self.tls_cert, &self.tls_key) {
@@ -140,6 +195,15 @@ pub fn start_with_factory(
     factory: SessionFactory,
     shutdown: Arc<AtomicBool>,
 ) -> io::Result<RunningGateway> {
+    start_with_factories(config, factory.clone(), factory, shutdown)
+}
+
+fn start_with_factories(
+    config: &GatewayConfig,
+    pg_factory: SessionFactory,
+    my_factory: SessionFactory,
+    shutdown: Arc<AtomicBool>,
+) -> io::Result<RunningGateway> {
     config.validate()?;
     let pg_listener = if config.pg_port > 0 {
         Some(config.bind(config.pg_port)?)
@@ -177,16 +241,16 @@ pub fn start_with_factory(
     } else {
         None
     };
-    let pg_factory = factory.clone();
-    let my_factory = factory;
     let pg_cfg = dendro_pgwire::PgConfig {
         password: non_empty(config.pg_password.as_deref()),
+        authenticator: config.pg_authenticator.clone(),
         conn_guard: guard.clone(),
         tls: tls_pg,
         statement_timeout: config.statement_timeout,
     };
     let my_cfg = dendro_mywire::MyConfig {
         password: non_empty(config.mysql_password.as_deref()),
+        credential_store: config.mysql_credential_store.clone(),
         server_version: config.server_version.clone(),
         conn_guard: guard,
         tls: tls_my,
@@ -223,7 +287,27 @@ pub fn start_with_shutdown(
     shutdown: Arc<AtomicBool>,
 ) -> io::Result<RunningGateway> {
     let db = MemoryDatabase::new();
-    start_with_factory(config, db.factory(), shutdown)
+    let pg_factory = match &config.pg_backend {
+        Some(backend) => {
+            let pool = Arc::new(ConnectionPool::new(
+                BackendConfig::Pg(backend.clone()),
+                config.pool.clone(),
+            ));
+            pool.session_factory()
+        }
+        None => db.factory(),
+    };
+    let my_factory = match &config.mysql_backend {
+        Some(backend) => {
+            let pool = Arc::new(ConnectionPool::new(
+                BackendConfig::MySql(backend.clone()),
+                config.pool.clone(),
+            ));
+            pool.session_factory()
+        }
+        None => db.factory(),
+    };
+    start_with_factories(config, pg_factory, my_factory, shutdown)
 }
 
 pub fn start(config: &GatewayConfig) -> io::Result<RunningGateway> {

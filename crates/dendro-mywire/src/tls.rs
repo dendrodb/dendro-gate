@@ -58,3 +58,31 @@ pub fn server_config_from_pem_files(
     })?;
     server_config_from_pem(&cert_pem, &key_pem)
 }
+
+/// 从 PEM 根证书构建 TLS 客户端配置（用于连接启用 TLS 的上游数据库）。
+pub fn client_config_from_pem(ca_pem: &[u8]) -> io::Result<Arc<rustls::ClientConfig>> {
+    let certs = rustls_pemfile::certs(&mut &ca_pem[..])
+        .collect::<Result<Vec<CertificateDer<'static>>, io::Error>>()?;
+    if certs.is_empty() {
+        return Err(invalid("TLS CA PEM contains no certificates"));
+    }
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in certs {
+        roots
+            .add(cert)
+            .map_err(|e| invalid(format!("invalid TLS CA certificate: {e}")))?;
+    }
+    let config = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+/// 从 PEM 文件路径构建 TLS 客户端配置。
+pub fn client_config_from_pem_files(ca_path: impl AsRef<Path>) -> io::Result<Arc<rustls::ClientConfig>> {
+    let ca_path = ca_path.as_ref();
+    let ca_pem = fs::read(ca_path).map_err(|e| {
+        io::Error::new(e.kind(), format!("read TLS CA {}: {e}", ca_path.display()))
+    })?;
+    client_config_from_pem(&ca_pem)
+}

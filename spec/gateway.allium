@@ -118,3 +118,66 @@ rule EngineCommandAffectedIsNonNegative {
     when: command: EngineCommand.created
     ensures: command.affected >= 0
 }
+
+-- Wire client semantics (2026-12-17): dendro-pgwire and dendro-mywire each
+-- provide both server-side connection handling and an upstream client adapter;
+-- session pooling reuses upstream connections per frontend session. Cross-
+-- dialect SQL rewriting/translation is intentionally rejected (0A000) rather
+-- than silently degraded.
+entity WireClient {
+    dialect: Protocol
+    server_semantics: Boolean
+    client_semantics: Boolean
+}
+
+entity ConnectionPool {
+    max_connections: Integer
+    idle_capacity: Integer
+    active: Integer
+    idle: Integer
+    acquire_timeout_ms: Integer
+}
+
+entity ProxyBackend {
+    frontend: Protocol
+    backend: Protocol
+    sql_rewrite: Boolean
+    acquire_timeout_ms: Integer
+}
+
+entity AuthAbstraction {
+    mechanism: String
+    configured: Boolean
+}
+
+entity ForwardedStatement {
+    dialect_matches: Boolean
+    raw_sql_executed_upstream: Boolean
+}
+
+rule WireCratesExposeBothDirections {
+    when: client: WireClient.created
+    ensures: client.server_semantics = true and client.client_semantics = true
+}
+
+rule PoolCountsAreBounded {
+    when: pool: ConnectionPool.created
+    ensures: pool.max_connections >= 0 and pool.idle_capacity >= 0
+        and pool.active >= 0 and pool.idle >= 0 and pool.acquire_timeout_ms >= 0
+}
+
+rule ProxyRequiresSameDialectWithoutRewrite {
+    when: proxy: ProxyBackend.created
+    ensures: proxy.frontend = proxy.backend and proxy.sql_rewrite = false
+        and proxy.acquire_timeout_ms >= 0
+}
+
+rule AuthAbstractionIsExplicit {
+    when: auth: AuthAbstraction.created
+    ensures: auth.mechanism != ""
+}
+
+rule ForwardedStatementIsDialectPreserving {
+    when: stmt: ForwardedStatement.created
+    ensures: stmt.dialect_matches = true and stmt.raw_sql_executed_upstream = true
+}

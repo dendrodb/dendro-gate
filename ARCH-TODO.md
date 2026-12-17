@@ -126,3 +126,8 @@
   - `serve_listener_with_shutdown`（PG/MySQL）：跨平台非阻塞 accept 轮询；
     wire 测试全部改用回环 TCP `socket_pair`，无 `UnixStream`/Unix-only 测试依赖；
     CI 增加 `windows-latest` 矩阵；`spec/gateway.allium` 通过 check/analyse。
+
+- [x] **SA13 — SQL proxy 能力（2026-12-17）**
+  - `dendro-pgwire`/`dendro-mywire` 同时具备 server 与 client wire 语义；client 提供
+    上游握手/认证/查询/prepared/取消，session 提供连接池与 `AuthProvider` 抽象，
+    gateway 增加 per-listener 同方言 backend 配置。跨方言 SQL 改写/翻译明确不做。

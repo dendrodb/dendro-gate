@@ -42,6 +42,46 @@ CTE（含递归）、子查询（标量/EXISTS/IN/FROM 派生表）、集合运�
 `Stmt::Command`、非 wire 表引用及参考会话未实现的 DML 扩展在执行期显式返回
 `0A000`，不会静默降级。没有第三方 SQL parser 依赖。
 
+## Proxy 模式（同方言）
+
+`dendro-pgwire::client` 与 `dendro-mywire::client` 提供上游 wire client 语义：
+PG 支持 startup/cleartext/MD5/SCRAM-SHA-256、Simple Query、扩展协议
+Parse/Bind/Execute/Close、CancelRequest；MySQL 支持 v10 握手、native password
+（含 AuthSwitch）、caching_sha2_password fast-auth（full-auth 支持 TLS 通道）、
+COM_QUERY、服务端 prepared（COM_STMT_PREPARE/EXECUTE/CLOSE）、
+COM_RESET_CONNECTION 与 `KILL QUERY` 取消。两端均可选 TLS（rustls client config，
+CLI 通过 `--pg-backend-tls-ca` / `--mysql-backend-tls-ca` 提供根证书）。
+
+`dendro-session` 提供：
+
+- `auth::{AuthProvider, AuthRequest, StaticPasswordAuth}`：可插拔认证抽象，并可
+  适配 `dendro-pgwire::PasswordAuthenticator` / `dendro-mywire::auth::CredentialStore`；
+- `ConnectionPool` / `PoolConfig`：按前端会话借出/归还上游连接（Drop 时 `reset`，
+  失败则丢弃），支持最大连接数、空闲容量与获取超时（`53300`）；
+- `ProxySession`：`WireSession` 转发到上游；方言不匹配直接返回 `0A000`（不做跨库
+  SQL 改写/翻译）；支持取消令牌向 PG CancelRequest / MySQL `KILL QUERY` 传播。
+
+取消传播：PG 前端 CancelRequest / statement_timeout 置位 ProxySession 令牌，
+watcher 向上游发送 CancelRequest；MySQL 前端连接注册连接 id，`KILL QUERY <id>`
+在 mywire 服务端拦截并置位目标会话令牌，再由 ProxySession 向上游发 `KILL QUERY`。
+
+结果集转发与既有 `WireSession` 契约一致：先整表物化（`RecordSet`）再编码回前端，
+流式/背压仍按 ARCH-TODO SA2 跟踪。
+
+CLI/配置：
+
+```sh
+dendro-gateway --pg-port 5432 --pg-backend 127.0.0.1:5433 \
+  --pg-backend-user postgres --pg-backend-password secret --pg-backend-database app
+dendro-gateway --mysql-port 13306 --mysql-backend 127.0.0.1:3307 \
+  --mysql-backend-user root --mysql-backend-password secret --mysql-backend-database app
+```
+
+配置结构体字段 `GatewayConfig::{pg_backend, mysql_backend, pool,
+pg_authenticator, mysql_credential_store}`；没有 backend 配置时沿用内置
+`MemorySession`。环境变量前缀 `DENDRO_GATE_PG_BACKEND*` /
+`DENDRO_GATE_MYSQL_BACKEND*` / `DENDRO_GATE_POOL_*`。
+
 ## 构建与启动
 
 ```sh
@@ -63,6 +103,13 @@ CLI（同时支持同名环境变量）：
 | `--max-connections` | — | `1000` | PG+MySQL 共享并发连接上限；`0` 不限 |
 | `--statement-timeout-ms` | — | `0` | PG 默认语句超时（startup 参数可覆盖） |
 | `--server-version` | — | `8.0.36-dendro` | MySQL handshake 版本串 |
+| `--pg-backend` | `DENDRO_GATE_PG_BACKEND` | 无 | 同方言 PG 上游 `host:port`（启用连接池代理） |
+| `--pg-backend-user` / `--pg-backend-password` / `--pg-backend-database` | `DENDRO_GATE_PG_BACKEND_{USER,PASSWORD,DATABASE}` | `postgres` / 空 / 空 | PG 上游凭据 |
+| `--pg-backend-tls-ca` | `DENDRO_GATE_PG_BACKEND_TLS_CA` | 无 | PG 上游 TLS 根证书；配置后要求 TLS |
+| `--mysql-backend` | `DENDRO_GATE_MYSQL_BACKEND` | 无 | 同方言 MySQL 上游 `host:port` |
+| `--mysql-backend-user` / `--mysql-backend-password` / `--mysql-backend-database` | `DENDRO_GATE_MYSQL_BACKEND_{USER,PASSWORD,DATABASE}` | `root` / 空 / 空 | MySQL 上游凭据 |
+| `--mysql-backend-tls-ca` | `DENDRO_GATE_MYSQL_BACKEND_TLS_CA` | 无 | MySQL 上游 TLS 根证书；配置后要求 TLS |
+| `--pool-max-connections` / `--pool-idle-capacity` / `--pool-acquire-timeout-ms` | `DENDRO_GATE_POOL_{MAX_CONNECTIONS,IDLE_CAPACITY,ACQUIRE_TIMEOUT_MS}` | `16` / 同上限 / `30000` | 每监听上游连接池策略；timeout `0` 无限等待 |
 
 所有监听 socket、TLS PEM 与参数在打印 ready 行之前校验；任一端口冲突会直接
 退出。`--pg-port 0 --mysql-port 0` 视为配置错误。
@@ -118,4 +165,6 @@ gateway 只做服务端装配与 wire 协议组合。
 - CHECK/FOREIGN KEY/复杂 DDL、CTE/子查询/集合运算/窗口/存储过程/COPY/LISTEN 等
   归一化阶段显式 `0A000` 或语句不支持；
 - 大结果集流式/背压、真正的分布式取消、mTLS/SNI/证书热轮换（ADR-003 v1 范围外）；
-- 认证仅 trust/明文/native password（SCRAM/OIDC 未接）。
+- 服务端认证仅 trust / PG cleartext / MySQL native password（且提供 `AuthProvider`
+  适配钩子）；上游客户端支持 PG cleartext/MD5/SCRAM-SHA-256 与 MySQL
+  native/caching_sha2 fast-auth（TLS 下支持 full-auth）；OIDC 未接。

@@ -22,6 +22,14 @@ use dendro_ir::wire::{
 };
 use dendro_ir::wire::{SqlDialect, SqlError};
 
+pub mod auth;
+pub mod pool;
+pub mod proxy;
+
+pub use auth::{AuthProvider, AuthRequest, StaticPasswordAuth};
+pub use pool::{BackendConfig, ConnectionPool, PoolConfig, PoolStats, PooledConnection};
+pub use proxy::ProxySession;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnaryOp {
     Neg,
