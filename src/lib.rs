@@ -15,7 +15,6 @@ pub mod agg;
 pub mod catalog;
 pub mod dialect;
 pub mod emit;
-pub mod emit_ir;
 pub mod error;
 pub mod host;
 pub mod optimize;
@@ -25,7 +24,6 @@ pub mod plan;
 pub mod policy;
 pub mod privs;
 pub mod scan;
-pub mod sqlite_frontend;
 pub mod ssa_bridge;
 pub mod ssa_passes;
 pub mod stmtir;
@@ -54,12 +52,10 @@ pub use catalog::{
 pub use dendro_ir::{compatible, Compatibility};
 pub use dialect::{DialectProfile, SqlDialect};
 pub use emit::{emit_target_sql, render_migration_report, EmitError, EmitOutput};
-pub use emit_ir::emit_ir_sql;
 pub use error::{Result, SqlError};
 pub use parse::{parse_batch, parse_only, split_statements};
 pub use pipeline::{prepare, prepare_with_meta, Mode, Prepared};
 pub use plan::{print_plan, Plan, SchemaLookup};
-pub use sqlite_frontend::parse_sqlite_to_ssa;
 pub use policy::{inject_statement, RowPolicy, SqlLiteral};
 pub use stmtir::{
     build_statement_ir, check_ir_access, check_ir_access_with, is_ir_read_only, AccessGateContext,

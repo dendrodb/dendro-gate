@@ -35,7 +35,6 @@ fn ir_gate_matches_ast_gate_on_corpus() {
         let dialect = match d {
             "pg" => SqlDialect::Pg,
             "mysql" => SqlDialect::MySql,
-            "sqlite" => SqlDialect::Sqlite,
             other => panic!("unknown dialect {other:?}"),
         };
         let stmts = parse_batch(sql, dialect).unwrap_or_else(|e| panic!("{sql}: {e}"));

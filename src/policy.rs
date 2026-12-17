@@ -264,7 +264,7 @@ mod tests {
     use crate::dialect::SqlDialect;
 
     fn select_where(sql: &str) -> String {
-        let mut stmts = crate::parse::parse_batch(sql, SqlDialect::Sqlite).unwrap();
+        let mut stmts = crate::parse::parse_batch(sql, SqlDialect::Pg).unwrap();
         inject_statement(&mut stmts[0], &RowPolicy::eq("tenant_id", "acme")).unwrap();
         stmts[0].to_string()
     }
@@ -281,7 +281,7 @@ mod tests {
     fn injects_into_update_and_delete() {
         let mut stmts = crate::parse::parse_batch(
             "UPDATE orders SET total = 1 WHERE id = 2",
-            SqlDialect::Sqlite,
+            SqlDialect::Pg,
         )
         .unwrap();
         inject_statement(&mut stmts[0], &RowPolicy::eq("tenant_id", "acme")).unwrap();
@@ -289,7 +289,7 @@ mod tests {
         assert!(out.contains("tenant_id = 'acme'"), "{out}");
 
         let mut stmts =
-            crate::parse::parse_batch("DELETE FROM orders WHERE id = 2", SqlDialect::Sqlite)
+            crate::parse::parse_batch("DELETE FROM orders WHERE id = 2", SqlDialect::Pg)
                 .unwrap();
         inject_statement(&mut stmts[0], &RowPolicy::eq("tenant_id", "acme")).unwrap();
         let out = stmts[0].to_string();
@@ -335,7 +335,7 @@ mod tests {
     #[test]
     fn rejects_insert_policy_silently_passing() {
         let mut stmts =
-            crate::parse::parse_batch("INSERT INTO orders (id) VALUES (1)", SqlDialect::Sqlite)
+            crate::parse::parse_batch("INSERT INTO orders (id) VALUES (1)", SqlDialect::Pg)
                 .unwrap();
         assert!(inject_statement(&mut stmts[0], &RowPolicy::eq("tenant_id", "acme")).is_err());
     }

@@ -20,7 +20,7 @@
 //! `ColumnMeta`/`RecordSet`/`Output`/`PrepareMeta`/`ConnGuard`/`ConnSession`），
 //! 差异仅：`RecordSet` 的 Arrow 批改为**纯行** `rows`（S0b 的统一由适配层负责）；
 //! trait 名 `WireSession` 与 dendro-core 一致。复用 [`crate::SqlDialect`]
-//! （`Pg|MySql|Sqlite`）与 [`crate::SqlError`]（已带 **SQLSTATE**，PG/MySQL 协议层共用）。
+//! （wire 方言 `Pg|MySql`）与 [`crate::SqlError`]（已带 **SQLSTATE**，PG/MySQL 协议层共用）。
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -334,7 +334,7 @@ pub trait WireSession: Send {
     fn exec(&mut self, sql: &str) -> WireResult<Vec<Output>>;
 
     /// 方言声明（**传输适配器唯一赋值点**，连接建立时一次）：
-    /// pgwire=`Pg` / mywire=`MySql` / dendro-sqlite=`Sqlite`（embed/C ABI 同语义）。
+    /// pgwire=`Pg` / mywire=`MySql`（gate 仅处理 wire 方言）。
     /// 默认 no-op 供 mock。
     fn set_dialect(&mut self, _d: SqlDialect) {}
 
@@ -468,7 +468,6 @@ mod tests {
     #[test]
     fn sql_dialect_and_sql_error_reused() {
         assert_ne!(SqlDialect::Pg, SqlDialect::MySql);
-        assert_ne!(SqlDialect::Sqlite, SqlDialect::Pg);
         let e = SqlError::undefined_table("no such table");
         assert_eq!(e.state, "42P01");
     }

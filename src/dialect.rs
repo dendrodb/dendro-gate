@@ -1,39 +1,11 @@
-//! 方言档案——**两个正交轴，分别独立实现**：
+//! 方言档案——**gate 仅处理有 wire 协议的方言（PG / MySQL）**。
 //!
-//! 1. **方言**（SQL 语言面）：PG / MySQL / SQLite——解析与归一
-//!    行为（本模块的 [`DialectProfile`]）；
-//! 2. **传输**（访问面）：pgwire（PG 二进制线协议 v3）/ mywire
-//!    （MySQL 客户端协议）/ dendro-sqlite（**C ABI**——SQLite 生态
-//!    的"传输"即进程内调用约定）/ embed（Rust 原生进程内）。
+//! SQLite / SLT(Duck) / DuckDB 没有 wire 协议，全部解析、lowering、
+//! byte2byte e2e 与参考 emit 都在 dendro-parse 直连库中完成；gate
+//! 不定义其方言档案、不做其源解析。
 //!
-//! | 传输 \ 方言 | 声明 | 说明 |
-//! |-------------|------|------|
-//! | pgwire | Pg | TCP 二进制协议 |
-//! | mywire | MySql | TCP 二进制协议 |
-//! | dendro-sqlite | Sqlite | **C ABI 进程内**——与 embed 同一含义
-//! | embed | **Sqlite（默认，可 set_dialect）** | Rust 进程内——进程内语义以 SQLite 方言为默认 |
-//!
-//! **dendro-sqlite 与 embed 共享同一个进程内语义**：前者是后者
-//! （[`crate::embed::Connection`]）加 C ABI 暴露，方言同为 SQLite
-//!（embed 默认即 Sqlite）。引擎层 Session 默认 Pg——网络传输由
-//! 各 wire 显式声明，两层默认不同是有意的。
-//!
-//! 架构合同：**传输适配器在连接建立时声明方言一次**
-//! （`Session::dialect`，经 `WireSession::set_dialect` / embed 的
-//! `set_dialect`），全下游——parse（sqlparser 方言选择）、占位符
-//! 归一（`?` → `$N`）、缓存键混合——经 [`DialectProfile`] **动态
-//! 分派**，不散落 `match` 臂。内部工具（CHECK 重解析/计划方言回
-//! parse/测试）固定 `Pg` 档案——它们不来自传输，无方言选择问题。
-//!
-//! 新增一个方言：新档案结构体（实现本 trait）+ `SqlDialect` 变体 +
-//! `profile()` 一臂——方言的全部行为面收在档案里。DuckDB（SLT(Duck)）使用
-//! sqlparser 的 DuckDbDialect 作为语法辅助，主解析/IR 路径走 dendro-parse
-//! 的 SLT/DuckDB parse-tree bridge。新增一个传输：
-//! 选定方言并在其连接入口声明——传输层不含任何方言行为。
-//!
-//! 未来方言行为面挂点（按需）：标识符折叠（PG 小写/SQLite 不敏感）、
-//! 引用字面量风格、系统函数别名、`TRUE/FALSE` 字面量形态等——
-//! 都进档案而非散点 match。
+//! 传输：pgwire（PG 二进制线协议 v3）/ mywire（MySQL 客户端协议）。
+//! 传输适配器在连接建立时声明方言一次，全下游经 [`DialectProfile`] 分派。
 
 use sqlparser::ast::{Expr, VisitMut, VisitorMut};
 
@@ -43,8 +15,8 @@ pub trait DialectProfile: Send + Sync + 'static {
     fn name(&self) -> &'static str;
     /// sqlparser 解析方言（parse 分派）
     fn parser(&self) -> &'static dyn sqlparser::dialect::Dialect;
-    /// 位置占位符（`?`）是否归一为 `$N`（MySQL/SQLite yes；PG 原生
-    /// `$N` 不需要）。归一实现见 [`normalize_positional`]
+    /// 位置占位符（`?`）是否归一为 `$N`（MySQL yes；PG 原生 `$N`
+    /// 不需要）。归一实现见 [`normalize_positional`]
     fn positional_placeholders(&self) -> bool {
         false
     }
@@ -101,52 +73,12 @@ impl DialectProfile for MySqlProfile {
     }
 }
 
-/// SQLite 档案（dendro-sqlite C ABI）：`?` 位置参数归一、双引号
-/// 标识符（sqlparser SQLiteDialect 处理）
-pub struct SqliteProfile;
-impl DialectProfile for SqliteProfile {
-    fn name(&self) -> &'static str {
-        "sqlite"
-    }
-    fn parser(&self) -> &'static dyn sqlparser::dialect::Dialect {
-        &sqlparser::dialect::SQLiteDialect {}
-    }
-    fn positional_placeholders(&self) -> bool {
-        true
-    }
-    fn rowid_aliases(&self) -> &'static [&'static str] {
-        &["rowid", "_rowid_", "oid"]
-    }
-}
-
-/// DuckDB 档案（SLT(Duck) / DuckDB profile）：语法辅助用 sqlparser
-/// DuckDbDialect；统一 IR/emit 路径由 dendro-parse 的 DuckDB bridge 提供。
-pub struct DuckDbProfile;
-impl DialectProfile for DuckDbProfile {
-    fn name(&self) -> &'static str {
-        "duckdb"
-    }
-    fn parser(&self) -> &'static dyn sqlparser::dialect::Dialect {
-        &sqlparser::dialect::DuckDbDialect {}
-    }
-    fn positional_placeholders(&self) -> bool {
-        true
-    }
-    fn rowid_aliases(&self) -> &'static [&'static str] {
-        &["rowid"]
-    }
-}
-
 /// 访问路径判别（会话携带的紧凑键——Hash/Eq 供缓存键；行为分派
 /// 一律经 [`SqlDialect::profile`]，不得 match 此枚举）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SqlDialect {
     Pg,
     MySql,
-    /// dendro-sqlite（C ABI）线
-    Sqlite,
-    /// DuckDB / SLT(Duck)（SQLite + DuckDB superset）
-    DuckDb,
 }
 
 impl SqlDialect {
@@ -156,8 +88,6 @@ impl SqlDialect {
         match self {
             SqlDialect::Pg => &PgProfile,
             SqlDialect::MySql => &MySqlProfile,
-            SqlDialect::Sqlite => &SqliteProfile,
-            SqlDialect::DuckDb => &DuckDbProfile,
         }
     }
 }
@@ -195,25 +125,18 @@ mod tests {
     use super::*;
     use crate::parse_batch;
 
-    /// 三档案分派：同名 SQL 按各自 sqlparser 方言解析；`?` 只在
-    /// 位置参数档案归一为 `$N`（PG 方言 `?` 直接解析失败）
+    /// wire 方言分派：MySQL `?` 归一为 `$N`；PG 原生 `$N` 不做归一。
     #[test]
     fn profile_dispatch_and_placeholder() {
-        // SQLite：`?` 解析 + 归一（字符串内的 ? 免疫）
         let mut st = parse_batch(
             "SELECT a FROM t WHERE b = ? AND c <> 'why?' AND d = ?",
-            SqlDialect::Sqlite,
+            SqlDialect::MySql,
         )
         .unwrap();
         let sql_text = format!("{}", st.remove(0));
         assert!(sql_text.contains("$1"), "{sql_text}");
         assert!(sql_text.contains("$2"), "{sql_text}");
-        // MySQL 同归一
-        let mut st2 = parse_batch("SELECT a FROM t WHERE b = ?", SqlDialect::MySql).unwrap();
-        assert!(format!("{}", st2.remove(0)).contains("$1"));
-        // PG：`?` 原生拒绝（未归一路径不受影响）
         assert!(parse_batch("SELECT a FROM t WHERE b = ?", SqlDialect::Pg).is_err());
-        // PG：`$1` 原生形态不受归一影响
         assert!(parse_batch("SELECT a FROM t WHERE b = $1", SqlDialect::Pg).is_ok());
     }
 
@@ -222,7 +145,7 @@ mod tests {
     fn per_statement_counter() {
         let mut st = parse_batch(
             "INSERT INTO t VALUES (?); INSERT INTO t VALUES (?, ?)",
-            SqlDialect::Sqlite,
+            SqlDialect::MySql,
         )
         .unwrap();
         assert_eq!(st.len(), 2);

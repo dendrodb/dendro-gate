@@ -277,16 +277,16 @@ dependencies = [
 [[package]]
 name = "dendro-ir"
 version = "0.1.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8#684b65346dc1718ec97f456cb4e87b725b0858f8"
+source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",
  "arrow-select",
  "raft",
- "raft-proto 0.7.0 (git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8)",
+ "raft-proto 0.7.0 (git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5)",
  "rustls 0.23.47",
- "rustls-pemfile 2.2.0 (git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8)",
+ "rustls-pemfile 2.2.0 (git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5)",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -306,7 +306,7 @@ dependencies = [
 [[package]]
 name = "dendro-parse"
 version = "0.1.0"
-source = "git+https://github.com/coreseekdev/dendro-parse.git?rev=e3d946360274cb83c536d5691f1b9d02cac17a29#e3d946360274cb83c536d5691f1b9d02cac17a29"
+source = "git+https://github.com/coreseekdev/dendro-parse.git?rev=a7dab96d69381ee759216a7447b8ee795ea86ab1#a7dab96d69381ee759216a7447b8ee795ea86ab1"
 dependencies = [
  "dendro-ir",
  "dendro-peg-rust-parser",
@@ -319,12 +319,12 @@ dependencies = [
 [[package]]
 name = "dendro-peg-runtime"
 version = "0.1.0"
-source = "git+https://github.com/coreseekdev/dendro-peg.git?rev=27dbd1bac50774f7da96247f216e763703db9b77#27dbd1bac50774f7da96247f216e763703db9b77"
+source = "git+https://github.com/coreseekdev/dendro-peg.git?rev=549d6679cc43450263bced68c60a6f2d98139d4a#549d6679cc43450263bced68c60a6f2d98139d4a"
 
 [[package]]
 name = "dendro-peg-rust-parser"
 version = "0.1.0"
-source = "git+https://github.com/coreseekdev/dendro-peg.git?rev=27dbd1bac50774f7da96247f216e763703db9b77#27dbd1bac50774f7da96247f216e763703db9b77"
+source = "git+https://github.com/coreseekdev/dendro-peg.git?rev=549d6679cc43450263bced68c60a6f2d98139d4a#549d6679cc43450263bced68c60a6f2d98139d4a"
 dependencies = [
  "dendro-peg-runtime",
 ]
@@ -740,7 +740,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "raft"
 version = "0.7.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8#684b65346dc1718ec97f456cb4e87b725b0858f8"
+source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
 dependencies = [
  "bytes",
  "fxhash",
@@ -769,7 +769,7 @@ dependencies = [
 [[package]]
 name = "raft-proto"
 version = "0.7.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8#684b65346dc1718ec97f456cb4e87b725b0858f8"
+source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
 dependencies = [
  "bytes",
  "protobuf",
@@ -881,7 +881,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.47"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8#684b65346dc1718ec97f456cb4e87b725b0858f8"
+source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
 dependencies = [
  "once_cell",
  "ring",
@@ -918,7 +918,7 @@ dependencies = [
 [[package]]
 name = "rustls-pemfile"
 version = "2.2.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=684b65346dc1718ec97f456cb4e87b725b0858f8#684b65346dc1718ec97f456cb4e87b725b0858f8"
+source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
 dependencies = [
  "rustls-pki-types",
 ]

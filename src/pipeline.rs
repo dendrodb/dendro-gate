@@ -1,8 +1,8 @@
 //! 网关构建块入口（C2=B + C4 + S4）：解析 → 元数据改写 → 中立方言 IR →
 //! （网关模式）目标方言 SQL / （frontend 模式）IR 给 dendro-db-engine。
 //!
-//! 源方言支持 PG / MySQL / SQLite / DuckDB(SLT(Duck))；统一 IR 由
-//! dendro-parse lowering 产生，未支持构造显式 `Unsupported`（0A000）。
+//! gate 仅处理有 wire 协议的方言（PG / MySQL）；统一 IR 解析/lowering
+//! 逻辑全部位于 dendro-parse，未支持构造显式 `Unsupported`（0A000）。
 //!
 //! 纪律：`FailClosed`——lowering/legalize/emission 任一不愿表示即返回错误，
 //! 有损由 `MigrationPolicy` 显式决定（默认 `Error`），不静默近似。
@@ -18,7 +18,7 @@ use crate::error::{Result, SqlError};
 /// 输出形态。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Mode {
-    /// 模式1 网关：IR → 目标库 SQL（`target` 如 `pg-16` / `mysql-8.0` / `sqlite-3.50` / `duckdb-2.0.1`）。
+    /// 模式1 网关：IR → 目标库 SQL（wire 目标 `pg-16` / `mysql-8.0`）。
     Gateway { target: String },
     /// 模式2 内嵌/frontend：直接输出中立方言 IR（给 dendro-db-engine）。
     Frontend,
@@ -75,7 +75,11 @@ pub fn prepare_with_meta(
             let same_dialect = target_dialect(&target) == source_name(source);
             if same_dialect {
                 let (module, root) = lower(sql, source, None)?;
-                let emitted = crate::emit_ir::emit_ir_sql(&module, root, source)
+                let dialect = match source {
+                    SqlDialect::Pg => dendro_ir::channel::Dialect::Pg,
+                    SqlDialect::MySql => dendro_ir::channel::Dialect::Mysql,
+                };
+                let emitted = dendro_parse::emit_ir::emit_sql(&module, root, dialect)
                     .map_err(|msg| SqlError::new("0A000", msg))?;
                 return Ok(Prepared {
                     module: Some(module),
@@ -102,10 +106,8 @@ pub fn prepare_with_meta(
 
 fn source_name(source: SqlDialect) -> &'static str {
     match source {
-        SqlDialect::Sqlite => "sqlite",
         SqlDialect::Pg => "pg",
         SqlDialect::MySql => "mysql",
-        SqlDialect::DuckDb => "duckdb",
     }
 }
 
@@ -122,20 +124,11 @@ fn lower(
     source: SqlDialect,
     meta: Option<&dyn MetaProvider>,
 ) -> Result<(Module, ValueId)> {
+    let _ = meta;
     match source {
-        SqlDialect::Sqlite => match meta {
-            Some(meta) => {
-                dendro_parse::lowering::sqlite::parse_sqlite_to_ssa_with_meta(sql, meta)
-                    .map_err(|msg| SqlError::new("0A000", msg))
-            }
-            None => dendro_parse::lowering::sqlite::parse_sqlite_to_ssa(sql)
-                .map_err(|msg| SqlError::new("0A000", msg)),
-        },
         SqlDialect::Pg => dendro_parse::lowering::pg::parse_pg_to_ssa(sql)
             .map_err(|msg| SqlError::new("0A000", msg)),
         SqlDialect::MySql => dendro_parse::lowering::my::parse_my_to_ssa(sql)
-            .map_err(|msg| SqlError::new("0A000", msg)),
-        SqlDialect::DuckDb => dendro_parse::lowering::duckdb::parse_duckdb_to_ssa(sql)
             .map_err(|msg| SqlError::new("0A000", msg)),
     }
 }

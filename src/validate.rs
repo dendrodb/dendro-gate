@@ -733,7 +733,7 @@ mod tests {
             let dialect = match d {
                 "pg" => SqlDialect::Pg,
                 "mysql" => SqlDialect::MySql,
-                _ => SqlDialect::Sqlite,
+                other => panic!("unknown dialect {other}"),
             };
             if let Ok(stmts) = parse_batch(sql, dialect) {
                 for s in &stmts {

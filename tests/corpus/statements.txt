@@ -13,7 +13,6 @@ pg	FETCH 10 FROM c
 mysql	SHOW TABLES
 mysql	SHOW VARIABLES
 mysql	EXPLAIN t
-sqlite	PRAGMA journal_mode
 
 # ---- 写（Write 面，含陷阱形态） ----
 pg	INSERT INTO t VALUES (1)

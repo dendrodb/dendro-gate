@@ -89,7 +89,6 @@ fn classification_corpus_matches_baseline() {
         let dialect = match d {
             "pg" => SqlDialect::Pg,
             "mysql" => SqlDialect::MySql,
-            "sqlite" => SqlDialect::Sqlite,
             other => panic!("unknown dialect {other:?}"),
         };
         let stmts = parse_batch(sql, dialect).unwrap_or_else(|e| panic!("{sql}: {e}"));

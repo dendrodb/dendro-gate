@@ -465,11 +465,6 @@ mod tests {
             assert!(is_read_only(&parse(sql, d)), "{sql}");
             assert!(check_access(&parse(sql, d), AccessMode::ReadOnly).is_ok(), "{sql}");
         }
-        // PRAGMA：会话控制面——只读门放行（SQLite 驱动连接期探测的常用
-        // 形态），但不作读批路由（与 SET 同组）
-        let stmts = parse("PRAGMA journal_mode", SqlDialect::Sqlite);
-        assert!(check_access(&stmts, AccessMode::ReadOnly).is_ok());
-        assert!(!is_read_only(&stmts));
     }
 
     #[test]

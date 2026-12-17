@@ -7,7 +7,6 @@ pg	ro	-	allow	ro		FETCH 10 FROM c
 mysql	ro	-	allow	ro		SHOW TABLES
 mysql	ro	-	allow	ro		SHOW VARIABLES
 mysql	ro	-	allow	ro		EXPLAIN t
-sqlite	session	-	allow	rw		PRAGMA journal_mode
 pg	write	-	deny	rw	t:2	INSERT INTO t VALUES (1)
 pg	write	-	deny	rw	s:1,t:2	INSERT INTO t SELECT * FROM s
 pg	write	-	deny	rw	t:4	UPDATE t SET v = 2

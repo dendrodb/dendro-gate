@@ -174,7 +174,7 @@ mod tests {
     fn positional_placeholders_are_normalized_per_statement() {
         let mut st = parse_batch(
             "SELECT a FROM t WHERE b = ? AND c <> 'why?' AND d = ?",
-            SqlDialect::Sqlite,
+            SqlDialect::MySql,
         )
         .unwrap();
         let text = format!("{}", st.remove(0));

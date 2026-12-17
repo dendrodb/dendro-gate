@@ -1,20 +1,12 @@
 //! IR 单位 e2e：SQL → IR(SSA) → SQL → IR，比较两次 IR 解码出的 Plan。
 //! 同方言不经过 AST 还原；以 IR 为操作单位（MLIR 语义）。
 
-use dendro_ir::legalize::MigrationPolicy;
 use dendro_sql::ssa_bridge::ssa_to_plan;
-use dendro_sql::{emit_target_sql, prepare_with_meta, Mode, SqlDialect};
+use dendro_ir::legalize::MigrationPolicy;
+use dendro_sql::emit_target_sql;
 
 fn try_lower(sql: &str) -> Result<(dendro_ir::Module, dendro_ir::ValueId), String> {
-    let p = prepare_with_meta(
-        sql,
-        SqlDialect::Sqlite,
-        None,
-        Mode::Frontend,
-        MigrationPolicy::default(),
-    )
-    .map_err(|e| e.to_string())?;
-    Ok((p.module.unwrap(), p.root.unwrap()))
+    dendro_parse::lowering::sqlite::parse_sqlite_to_ssa(sql)
 }
 
 fn lower(sql: &str) -> (dendro_ir::Module, dendro_ir::ValueId) {

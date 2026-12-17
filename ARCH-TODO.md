@@ -96,3 +96,11 @@
     DuckDB 16/16 + SQLite 5/5；详见 `docs/E2E-RECONSTRUCT.md`。
   - 遗留：PG/MySQL 实时执行 oracle 不在本阶段；vendored DuckDB 语法之外的
     新语法保持显式 parse_error。
+
+- [x] **SA10 — 边界收口：gate 仅 wire，直连方言解析/e2e 归 parse**（2026-12-17）
+  - gate `SqlDialect` 仅保留 Pg/MySql；删除 DuckDB/SQLite profile/pipeline/
+    emitter/e2e/oracle/报告；wire 协议 crate 依赖面不变。
+  - dendro-parse 提供统一 `parse_ir(sql, Dialect, E2eStrategy)`、编码风格 IR
+    `std.encoding_style`、fallback `std.syntax_node`/`syntax_token`、单步 strip
+    nanopass、全量 e2e 与 oracle 报告；Allium 规范化见 `spec/parse-e2e.allium`
+    与 `dendro-ir/spec/e2e-restore.allium`。

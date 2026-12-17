@@ -14,7 +14,7 @@ use dendro_ir::verify;
 use dendro_ir::{Attr, FuncId, Module, ValueId};
 use dendro_sql::emit::{emit_target_sql, render_migration_report, EmitError, EmitOutput};
 use dendro_sql::plan::Plan;
-use dendro_sql::sqlite_frontend::parse_sqlite_to_ssa;
+use dendro_parse::lowering::sqlite::parse_sqlite_to_ssa;
 use dendro_sql::ssa_bridge::plan_to_ssa;
 use sqlparser::dialect::{Dialect, MySqlDialect, PostgreSqlDialect, SQLiteDialect};
 use sqlparser::parser::Parser;

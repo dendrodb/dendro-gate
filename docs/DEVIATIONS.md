@@ -205,3 +205,17 @@
   目标 CLI 对比原 SQL 与 emitted SQL：DuckDB v2.0.1 **16/16**、SQLite 3.50.4
   **5/5**，报告 `reports/oracle/*_semantics.json`；`tests/oracle_reports.rs`
   锁零失败。
+
+## D-38 gate 边界收口与全量 e2e 还原迁回 parse（2026-12-17）
+
+- `dendro-gate` 仅处理 wire 方言 PG/MySQL：移除 `SqlDialect::{Sqlite,DuckDb}`、
+  `DuckDbProfile`/`SqliteProfile`、pipeline 直连方言分支、`src/emit_ir.rs`、
+  `src/sqlite_frontend.rs`、gate 侧 e2e/oracle 脚本/测试/报告；同方言 Gateway
+  调用 `dendro_parse::emit_ir::emit_sql`。既有 gate 全量测试（wire/frontend）
+  零失败；G0 分类语料移除唯一 sqlite `PRAGMA` 行并同步 golden。
+- `dendro-peg` tree API 统一为 `parse_sql_tree(sql, DialectProfile)` /
+  `parse_sql_tree_bytes(sql, DialectProfile)`（删除每 profile 独立函数）。
+- `dendro-parse` 负责全部解析/lowering/emit/e2e：新增 `E2eStrategy` enum、
+  `std.encoding_style` chunk 化 byte2byte、`std.syntax_node`/`syntax_token`
+  fallback、`parse_ir` 与全量语料门禁；13,631 行语料 byte2byte 0 silent_loss/
+  0 explicit_unsupported。

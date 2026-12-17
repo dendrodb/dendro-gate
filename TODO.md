@@ -313,3 +313,12 @@
 
 - [x] **SQ28 wire 兼容矩阵文档**
   - 完成（2026-12-12）：`docs/WIRE-CONFORMANCE.md` 汇总 PG/MySQL 能力、测试证据与剩余缺口。
+
+- [x] **SQ17 架构纠偏：gate wire-only，解析/e2e 全部迁回 parse**（2026-12-17）
+  - `SqlDialect` 收窄为 `Pg | MySql`；移除 gate 内 DuckDB/SQLite profile、
+    pipeline source、`emit_ir.rs`（迁入 dendro-parse）、sqlite_frontend re-export
+    及 gate 侧 e2e/oracle 资产/报告/脚本。
+  - 同方言 Gateway 改调用 `dendro_parse::emit_ir::emit_sql`；`parse_sql_tree`
+    统一为 `(sql, DialectProfile)` enum API（dendro-peg@549d667）。
+  - 全量 e2e（9 语料 13,631 行 byte2byte）与 oracle 报告迁入 dendro-parse；
+    gate 全量测试（wire PG/MySQL frontend + pgwire/mywire）零失败。
