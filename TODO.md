@@ -1,9 +1,9 @@
-# TODO — dendro-gate（SQL 网关前端 + wire protocol）
+# TODO — dendro-gate（PG/MySQL wire gateway）
 
-> 仓库名 `dendro-gate`；crate 名暂保留 `dendro-sql`。
+> 仓库名 `dendro-gate`；wire-only 契约已上移至 `dendro-ir::wire`，本仓为 virtual workspace（不再有 `dendro-sql` crate）。
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）
-- 边界：`dendro-sql`/`dendro-pgwire`/`dendro-mywire` = wire protocol；
+- 边界：`dendro-ir::wire` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = wire protocol；
   `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB（扩展+CTE/子查询/集合运算/窗口）
   归一化 Statement AST, 表达式对齐 `dendro-ir` SSA（解析逻辑不在本仓）；
   `dendro-gateway` = 可部署服务装配；`dendro-session` = 参考内存会话运行时；spec 见

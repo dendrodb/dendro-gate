@@ -1,6 +1,6 @@
 //! Deployable PG/MySQL gateway composition crate.
 //!
-//! `dendro-sql` stays a wire-only contract crate; SQL text parsing, the
+//! The wire-only contract lives in `dendro-ir::wire`; SQL text parsing, the
 //! normalized statement AST and its `dendro-ir` SSA expression lowering live
 //! in `dendro-parse`; the reference in-memory execution runtime lives in
 //! `dendro-session`; this crate only assembles listeners, TLS/auth wiring,

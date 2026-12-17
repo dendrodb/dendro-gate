@@ -15,7 +15,7 @@ name = "dendro-gate"
 path = "src/bin/dendro-gate.rs"
 
 [dependencies]
-dendro-sql = { path = "../.." }
+dendro-ir = { workspace = true }
 dendro-pgwire = { path = "../dendro-pgwire" }
 dendro-mywire = { path = "../dendro-mywire" }
 dendro-session = { path = "../dendro-session" }

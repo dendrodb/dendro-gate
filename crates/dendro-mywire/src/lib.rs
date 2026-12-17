@@ -34,7 +34,7 @@ pub mod tls;
 // 上层需要在 `MyConfig::tls` 里构造 `rustls::ServerConfig`，重导出避免版本漂移
 pub use rustls;
 
-use dendro_sql::wire::{ConnSession, WireSession};
+use dendro_ir::wire::{ConnSession, WireSession};
 use std::io::{self, Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -52,7 +52,7 @@ pub struct MyConfig {
     pub max_allowed_packet: usize,
     /// 连接数守卫（S-3）：超限回 ERR 1040 "08004" 后断开；None = 不限。
     /// 由服务器装配提供（PG/MySQL 共享同一计数器）
-    pub conn_guard: Option<std::sync::Arc<dendro_sql::wire::ConnGuard>>,
+    pub conn_guard: Option<std::sync::Arc<dendro_ir::wire::ConnGuard>>,
     /// Some → greeting 宣告 CLIENT_SSL，SSLRequest 后原位升级 TLS（rustls 服务端）；
     /// None → 不宣告 CLIENT_SSL，SSLRequest 回 ERR 1043（兼容旧行为）
     pub tls: Option<Arc<rustls::ServerConfig>>,
@@ -85,7 +85,7 @@ pub fn handle_connection<T: Read + Write>(
     // 访问路径方言声明（唯一赋值点）：MySQL 线 = MySql 档案
     //（此前缺失——默认 Pg 档案解析 MySQL 文本协议语句，反引号
     // 标识符等形态会解析失败）
-    sess.set_dialect(dendro_sql::SqlDialect::MySql);
+    sess.set_dialect(dendro_ir::wire::SqlDialect::MySql);
     let mut io = codec::WireIo::new(stream);
     // SPEC 06 §3：greeting(seq 0) → HandshakeResponse41 → 校验 → OK / ERR(断开)
     if !handshake::handshake(&mut io, &cfg)? {

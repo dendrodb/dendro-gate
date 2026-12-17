@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use dendro_pgwire::PgConfig;
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 
@@ -33,10 +33,10 @@ impl WireSession for Mock {
         })])
     }
     fn prepare(&mut self, _n: &str, _s: &str, _h: &[ColType]) -> WireResult<PrepareMeta> {
-        Err(dendro_sql::SqlError::new("08S01", "not used"))
+        Err(dendro_ir::wire::SqlError::new("08S01", "not used"))
     }
     fn exec_prepared(&mut self, _n: &str, _p: &[SqlValue]) -> WireResult<Output> {
-        Err(dendro_sql::SqlError::new("08S01", "not used"))
+        Err(dendro_ir::wire::SqlError::new("08S01", "not used"))
     }
     fn close_prepared(&mut self, _n: &str) {}
     fn txn_status(&self) -> u8 {

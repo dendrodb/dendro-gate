@@ -1,12 +1,12 @@
 # ARCH-TODO — dendro-gate
 
-> 仓库名 `dendro-gate`；crate 名暂保留 `dendro-sql`。
+> 仓库名 `dendro-gate`；wire-only 契约已上移至 `dendro-ir::wire`（virtual workspace）。
 
 - 基线：`main` @ `13fd549`（2026-12-11）
 - 一般问题见 [TODO.md](TODO.md)
 
 - [x] **SA1 wire 与 engine 的边界（2026-12-17 参考闭环）**
-  - 边界：`dendro-sql` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = 协议编解码；
+  - 边界：`dendro-ir::wire` = wire-only 契约（与 `spec/wire.allium` 同仓）；`dendro-pgwire`/`dendro-mywire` = 协议编解码；
     `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB（含 DuckDB 扩展 + CTE/子查询/
     集合运算/窗口）归一化 Statement AST，表达式对齐 `dendro-ir` SSA（纯前端，无 IO）；
     `dendro-session` = 参考 `WireSession` 内存会话运行时（catalog/DDL/DML/查询/事务/预编译）；

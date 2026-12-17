@@ -9,7 +9,7 @@ use dendro_mywire::codec::{
     CLIENT_PROTOCOL_41, CLIENT_SECURE_CONNECTION, DEFAULT_MAX_ALLOWED_PACKET,
 };
 use dendro_mywire::{handle_connection, MyConfig};
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, Output, PrepareMeta, SqlValue, WireResult, WireSession,
 };
 

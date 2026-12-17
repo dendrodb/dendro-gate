@@ -1,12 +1,10 @@
-# dendro-gate（wire core: PG / MySQL）
+# dendro-gate（PG / MySQL wire gateway workspace）
 
-> crate 名暂保留 `dendro-sql`，待后续统一。
+> wire contract 已上移至 `dendro-ir::wire`（`spec/wire.allium`）；本仓为 virtual workspace，
+> 提供协议实现、参考会话运行时与可部署网关装配，不再维护独立 `dendro-sql` crate。
 
-本仓仅处理有 **wire 协议**的方言（PostgreSQL / MySQL，client/server）：
+本仓只处理有 **wire 协议**的方言（PostgreSQL / MySQL，client/server）；wire 类型/`WireSession`/`SqlError`/`ConnGuard` 契约属于 IR 层 `dendro-ir::wire`：
 
-- `src/wire.rs`：`WireSession` / `WireResult` / 列类型与行集 / 会话连接守卫等 wire 契约；
-- `src/error.rs`：带 SQLSTATE 的 `SqlError`（PG/MySQL 协议层共用）；
-- `src/dialect.rs`：wire 方言标识 `SqlDialect::{Pg, MySql}`；
 - `crates/dendro-pgwire` / `crates/dendro-mywire`：pgwire / mywire 协议实现与驱动冒烟；
 - `crates/dendro-session`：参考内存会话运行时 `dendro-session`（catalog、DDL/DML/查询、
   事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA）；

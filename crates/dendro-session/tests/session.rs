@@ -1,6 +1,6 @@
 use dendro_session::{MemoryDatabase, MemorySession};
-use dendro_sql::wire::{ColType, Output, RecordSet, SqlValue, WireSession};
-use dendro_sql::SqlDialect;
+use dendro_ir::wire::{ColType, Output, RecordSet, SqlValue, WireSession};
+use dendro_ir::wire::SqlDialect;
 
 fn rows(output: Output) -> RecordSet {
     match output {

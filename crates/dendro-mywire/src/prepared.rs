@@ -28,7 +28,7 @@
 
 use std::collections::HashMap;
 
-use dendro_sql::wire::{days_from_civil, ColType, ColumnMeta, RecordSet, SqlValue};
+use dendro_ir::wire::{days_from_civil, ColType, ColumnMeta, RecordSet, SqlValue};
 
 use crate::codec::write_lenenc_str;
 use crate::codec::Reader;
@@ -608,7 +608,7 @@ fn encode_datetime(b: &mut Vec<u8>, ms: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// 自 1970-01-01 的天数 → (年, 月, 日)。与 `dendro_sql::wire::format_date`
+/// 自 1970-01-01 的天数 → (年, 月, 日)。与 `dendro_ir::wire::format_date`
 /// 内部算法一致（该函数未公开逆向转换，协议层保留一份私有实现）。
 fn civil_from_days(z: i64) -> (i64, u32, u32) {
     let z = z + 719_468;

@@ -12,7 +12,7 @@ use dendro_mywire::column_def::{MYSQL_TYPE_BLOB, MYSQL_TYPE_LONG, MYSQL_TYPE_VAR
 use dendro_mywire::prepared::PreparedTable;
 use dendro_mywire::query;
 use dendro_mywire::MyConfig;
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 
@@ -622,7 +622,7 @@ fn tiny_medium_long_blob_params_decode_as_bytes() {
     };
     use dendro_mywire::prepared::{read_execute_params, PreparedStmt};
     use dendro_mywire::codec::Reader;
-    use dendro_sql::wire::{ColType, SqlValue};
+    use dendro_ir::wire::{ColType, SqlValue};
 
     for ty in [MYSQL_TYPE_TINY_BLOB, MYSQL_TYPE_MEDIUM_BLOB, MYSQL_TYPE_LONG_BLOB] {
         let mut stmt = PreparedStmt::new("s".into(), vec![ColType::Utf8], vec![]);
@@ -650,7 +650,7 @@ fn decimal_params_decode_as_text() {
     use dendro_mywire::column_def::{MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL};
     use dendro_mywire::prepared::{read_execute_params, PreparedStmt};
     use dendro_mywire::codec::Reader;
-    use dendro_sql::wire::{ColType, SqlValue};
+    use dendro_ir::wire::{ColType, SqlValue};
 
     for ty in [MYSQL_TYPE_DECIMAL, MYSQL_TYPE_NEWDECIMAL] {
         let mut stmt = PreparedStmt::new("s".into(), vec![ColType::Utf8], vec![]);

@@ -40,8 +40,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
-use dendro_sql::wire::WireResult;
-use dendro_sql::SqlError;
+use dendro_ir::wire::WireResult;
+use dendro_ir::wire::SqlError;
 
 use crate::error::codes;
 

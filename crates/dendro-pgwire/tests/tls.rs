@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use dendro_pgwire::tls::{server_config_from_pem, server_config_from_pem_files};
 use dendro_pgwire::PgConfig;
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 

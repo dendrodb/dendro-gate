@@ -22,8 +22,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dendro_pgwire::{serve_listener, PgConfig, SessionFactory};
-use dendro_sql::wire::{ColType, Output, PrepareMeta, SqlValue, WireResult, WireSession};
-use dendro_sql::SqlError;
+use dendro_ir::wire::{ColType, Output, PrepareMeta, SqlValue, WireResult, WireSession};
+use dendro_ir::wire::SqlError;
 
 const PROTOCOL_3: i32 = 196608;
 const CANCEL_REQUEST: i32 = 80877102;

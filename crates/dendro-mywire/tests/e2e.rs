@@ -11,10 +11,10 @@ use dendro_mywire::codec::{
     CLIENT_PROTOCOL_41, CLIENT_SECURE_CONNECTION, DEFAULT_MAX_ALLOWED_PACKET,
 };
 use dendro_mywire::{handle_connection, MyConfig};
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
-use dendro_sql::SqlError;
+use dendro_ir::wire::SqlError;
 
 static RESETS: AtomicUsize = AtomicUsize::new(0);
 

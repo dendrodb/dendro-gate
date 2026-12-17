@@ -14,7 +14,7 @@ use dendro_mywire::column_def::MYSQL_TYPE_LONG;
 use dendro_mywire::prepared::PreparedTable;
 use dendro_mywire::query;
 use dendro_mywire::MyConfig;
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 

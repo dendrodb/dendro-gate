@@ -4,8 +4,8 @@
 //! 引擎侧只会产出规范的文本格式（dendro-core::types 的 format_* 系列），
 //! 这里解析的就是这些格式的超集（PG 文本格式）。
 
-use dendro_sql::SqlError;
-use dendro_sql::wire::{days_from_civil, ColType, SqlValue};
+use dendro_ir::wire::SqlError;
+use dendro_ir::wire::{days_from_civil, ColType, SqlValue};
 
 pub(crate) fn parse_text(ty: ColType, s: &str) -> Result<SqlValue, SqlError> {
     let t = s.trim();

@@ -3,11 +3,11 @@ name = "dendro-pgwire"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "PostgreSQL wire protocol v3 server (pure protocol; depends on dendro-sql, not dendro-core)"
+description = "PostgreSQL wire protocol v3 server (pure protocol; depends on dendro-ir::wire contract, not dendro-core)"
 publish = false
 
 [dependencies]
-dendro-sql = { path = "../.." }
+dendro-ir = { workspace = true }
 bytes = "1"
 tracing = "0.1"
 # TLS 终止（SQ2）：ring 后端，显式关闭默认 feature 以避免引入 aws-lc-rs

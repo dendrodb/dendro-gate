@@ -6,10 +6,10 @@ use std::process::{Command, Stdio};
 
 use dendro_mywire::tls::server_config_from_pem;
 use dendro_mywire::{MyConfig, MyServer};
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
-use dendro_sql::SqlError;
+use dendro_ir::wire::SqlError;
 
 const CA_PEM: &str = r#"-----BEGIN CERTIFICATE-----
 MIIBpTCCAUugAwIBAgIUOljbCDBOCX/G0azg0QSM17SO1CgwCgYIKoZIzj0EAwIw

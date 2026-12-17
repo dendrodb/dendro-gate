@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use dendro_sql::wire::{ConnGuard, WireSession};
+use dendro_ir::wire::{ConnGuard, WireSession};
 
 use dendro_session::MemoryDatabase;
 

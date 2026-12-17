@@ -11,5 +11,5 @@ name = "dendro_session"
 path = "src/lib.rs"
 
 [dependencies]
-dendro-sql = { path = "../.." }
+dendro-ir = { workspace = true }
 dendro-parse = { workspace = true }

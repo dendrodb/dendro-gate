@@ -12,7 +12,7 @@ use dendro_mywire::codec::{
     SERVER_STATUS_AUTOCOMMIT, SERVER_STATUS_IN_TRANS,
 };
 use dendro_mywire::{handle_connection, MyConfig};
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, Output, PrepareMeta, SqlValue, WireResult, WireSession,
 };
 
@@ -34,10 +34,10 @@ impl WireSession for Mock {
         Ok(vec![])
     }
     fn prepare(&mut self, _n: &str, _s: &str, _h: &[ColType]) -> WireResult<PrepareMeta> {
-        Err(dendro_sql::SqlError::new("08S01", "not used"))
+        Err(dendro_ir::wire::SqlError::new("08S01", "not used"))
     }
     fn exec_prepared(&mut self, _n: &str, _p: &[SqlValue]) -> WireResult<Output> {
-        Err(dendro_sql::SqlError::new("08S01", "not used"))
+        Err(dendro_ir::wire::SqlError::new("08S01", "not used"))
     }
     fn close_prepared(&mut self, _n: &str) {}
     fn txn_status(&self) -> u8 {

@@ -286,26 +286,26 @@ name = "dendro-gateway"
 version = "0.1.0"
 dependencies = [
  "ctrlc",
+ "dendro-ir",
  "dendro-mywire",
  "dendro-pgwire",
  "dendro-session",
- "dendro-sql",
  "tracing",
 ]
 
 [[package]]
 name = "dendro-ir"
 version = "0.1.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
+source = "git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1#aa27c9594b703881e0ec47bde919abdca670f2c1"
 dependencies = [
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",
  "arrow-select",
  "raft",
- "raft-proto 0.7.0 (git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5)",
+ "raft-proto 0.7.0 (git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1)",
  "rustls 0.23.47",
- "rustls-pemfile 2.2.0 (git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5)",
+ "rustls-pemfile 2.2.0 (git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1)",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -315,7 +315,7 @@ dependencies = [
 name = "dendro-mywire"
 version = "0.1.0"
 dependencies = [
- "dendro-sql",
+ "dendro-ir",
  "rustls 0.23.49",
  "rustls-pemfile 2.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "sha1",
@@ -325,7 +325,7 @@ dependencies = [
 [[package]]
 name = "dendro-parse"
 version = "0.1.0"
-source = "git+https://github.com/dendrodb/dendro-parse.git?rev=ab919ee23f9d634f5bd2a0e2f1f2b32bb079baf4#ab919ee23f9d634f5bd2a0e2f1f2b32bb079baf4"
+source = "git+https://github.com/dendrodb/dendro-parse.git?rev=fd905206e09848b798332448e848c146bbd647f7#fd905206e09848b798332448e848c146bbd647f7"
 dependencies = [
  "dendro-ir",
  "dendro-peg-rust-parser",
@@ -353,7 +353,7 @@ name = "dendro-pgwire"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "dendro-sql",
+ "dendro-ir",
  "rustls 0.23.49",
  "rustls-pemfile 2.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tracing",
@@ -363,15 +363,8 @@ dependencies = [
 name = "dendro-session"
 version = "0.1.0"
 dependencies = [
+ "dendro-ir",
  "dendro-parse",
- "dendro-sql",
-]
-
-[[package]]
-name = "dendro-sql"
-version = "0.1.0"
-dependencies = [
- "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -755,7 +748,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "raft"
 version = "0.7.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
+source = "git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1#aa27c9594b703881e0ec47bde919abdca670f2c1"
 dependencies = [
  "bytes",
  "fxhash",
@@ -784,7 +777,7 @@ dependencies = [
 [[package]]
 name = "raft-proto"
 version = "0.7.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
+source = "git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1#aa27c9594b703881e0ec47bde919abdca670f2c1"
 dependencies = [
  "bytes",
  "protobuf",
@@ -876,7 +869,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.23.47"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
+source = "git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1#aa27c9594b703881e0ec47bde919abdca670f2c1"
 dependencies = [
  "once_cell",
  "ring",
@@ -913,7 +906,7 @@ dependencies = [
 [[package]]
 name = "rustls-pemfile"
 version = "2.2.0"
-source = "git+https://github.com/coreseekdev/dendro-ir.git?rev=74c9b66e753e05e0b90883795f79f0f77a8a8bc5#74c9b66e753e05e0b90883795f79f0f77a8a8bc5"
+source = "git+https://github.com/dendrodb/dendro-ir.git?rev=aa27c9594b703881e0ec47bde919abdca670f2c1#aa27c9594b703881e0ec47bde919abdca670f2c1"
 dependencies = [
  "rustls-pki-types",
 ]

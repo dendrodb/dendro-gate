@@ -5,7 +5,7 @@ mod common;
 use std::thread;
 
 use dendro_pgwire::PgConfig;
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 

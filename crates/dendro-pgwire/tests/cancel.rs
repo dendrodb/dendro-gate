@@ -11,7 +11,7 @@
 //!
 //! mock `WireSession` 的 `exec`/`exec_prepared` 循环轮询 `cancel_token()`
 //! （1ms 步进，10s 兜底），看到置位即返回 57014——这正是
-//! [`dendro_sql::wire::WireSession`] 对引擎的取消契约。
+//! [`dendro_ir::wire::WireSession`] 对引擎的取消契约。
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -21,8 +21,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use dendro_pgwire::{serve_listener, PgConfig, SessionFactory};
-use dendro_sql::wire::{ColType, Output, PrepareMeta, SqlValue, WireResult, WireSession};
-use dendro_sql::SqlError;
+use dendro_ir::wire::{ColType, Output, PrepareMeta, SqlValue, WireResult, WireSession};
+use dendro_ir::wire::SqlError;
 
 const PROTOCOL_3: i32 = 196608;
 const CANCEL_REQUEST: i32 = 80877102;

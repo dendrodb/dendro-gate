@@ -1,14 +1,15 @@
 # Deployable gateway (PG / MySQL)
 
 > 状态：2026-12-17。`dendro-gate` workspace 现在包含可执行网关
-> `dendro-gate`（package `dendro-gateway`）。`dendro-sql` 仍保持 wire-only
-> 契约；SQL 解析/归一化在 `dendro-parse::statement`；参考执行运行时在独立
-> crate `dendro-session`（in-memory，可替换）。
+> `dendro-gate`（package `dendro-gateway`）。wire-only 契约已上移至
+> `dendro-ir::wire`（与 `spec/wire.allium` 同仓）；SQL 解析/归一化在
+> `dendro-parse::statement`；参考执行运行时在独立 crate `dendro-session`
+> （in-memory，可替换）。本仓为 virtual workspace，不再维护独立 `dendro-sql` crate。
 
 ## 组件
 
 ```
-dendro-sql                  wire types / WireSession trait / ConnGuard / SqlError
+dendro-ir::wire             wire types / WireSession trait / ConnGuard / SqlError（IR 契约层）
 dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
 dendro-parse::statement     PG/MySQL/SQLite/DuckDB(含扩展) -> IR 对齐 Statement AST（纯前端）
 dendro-session              参考内存会话运行时（catalog/DDL/DML/查询/事务/预编译）

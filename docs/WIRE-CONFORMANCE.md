@@ -1,6 +1,6 @@
 # Wire 兼容矩阵（PG / MySQL）
 
-> 基线：dendro-gate（crate `dendro-sql`, wire crates `dendro-pgwire`/`dendro-mywire`），2026-12-12。
+> 基线：dendro-gate（`dendro-ir::wire` contract, wire crates `dendro-pgwire`/`dendro-mywire`），2026-12-17。
 > 测试即证据；未列“完成”的项不作为兼容承诺。
 
 ## PostgreSQL

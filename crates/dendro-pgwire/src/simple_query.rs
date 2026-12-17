@@ -10,7 +10,7 @@
 
 use std::io;
 
-use dendro_sql::wire::{ColType, ColumnMeta, Output, RecordSet};
+use dendro_ir::wire::{ColType, ColumnMeta, Output, RecordSet};
 
 use crate::codec::{BeMessage, PgStream, RowField};
 use crate::error;
@@ -122,13 +122,13 @@ pub(crate) fn emit_output(pg: &mut PgStream, out: Output) -> io::Result<()> {
 /// 生效值（None/0 = 禁用）。
 pub(crate) fn handle_query(
     pg: &mut PgStream,
-    sess: &mut dyn dendro_sql::wire::WireSession,
+    sess: &mut dyn dendro_ir::wire::WireSession,
     cancel_reg: &crate::cancel::CancelRegistration,
     statement_timeout: Option<std::time::Duration>,
     sql: &str,
 ) -> io::Result<()> {
     if let Some(message) = unsupported_statement(sql) {
-        pg.send(&error::error_response(&dendro_sql::SqlError::new(
+        pg.send(&error::error_response(&dendro_ir::wire::SqlError::new(
             crate::error::codes::FEATURE_NOT_SUPPORTED,
             message,
         )));

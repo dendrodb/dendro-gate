@@ -79,10 +79,10 @@ fn cancel_request_closes_without_ready_for_query() {
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
-use dendro_sql::SqlError;
+use dendro_ir::wire::SqlError;
 
 struct Mock {
     prepare_calls: Arc<AtomicUsize>,

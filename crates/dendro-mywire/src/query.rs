@@ -30,9 +30,9 @@ use crate::prepared::{
     PreparedTable, CURSOR_TYPE_READ_ONLY,
 };
 use crate::MyConfig;
-use dendro_sql::wire::WireSession;
-use dendro_sql::wire::{ColType, ColumnMeta, Output, RecordSet};
-use dendro_sql::SqlError;
+use dendro_ir::wire::WireSession;
+use dendro_ir::wire::{ColType, ColumnMeta, Output, RecordSet};
+use dendro_ir::wire::SqlError;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;

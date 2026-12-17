@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::thread;
 
 use dendro_pgwire::PgConfig;
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 

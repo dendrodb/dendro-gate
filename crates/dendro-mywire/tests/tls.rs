@@ -22,7 +22,7 @@ use dendro_mywire::codec::{
 use dendro_mywire::rustls;
 use dendro_mywire::tls::server_config_from_pem;
 use dendro_mywire::{handle_connection, MyConfig};
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlValue, WireResult, WireSession,
 };
 
@@ -77,10 +77,10 @@ impl WireSession for Mock {
         })])
     }
     fn prepare(&mut self, _name: &str, _sql: &str, _hint: &[ColType]) -> WireResult<PrepareMeta> {
-        Err(dendro_sql::SqlError::new("08S01", "not used"))
+        Err(dendro_ir::wire::SqlError::new("08S01", "not used"))
     }
     fn exec_prepared(&mut self, _name: &str, _params: &[SqlValue]) -> WireResult<Output> {
-        Err(dendro_sql::SqlError::new("08S01", "not used"))
+        Err(dendro_ir::wire::SqlError::new("08S01", "not used"))
     }
     fn close_prepared(&mut self, _name: &str) {}
 }

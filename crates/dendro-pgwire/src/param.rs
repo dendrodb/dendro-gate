@@ -7,8 +7,8 @@
 //! - 结果单元格：text 直接取引擎文本；binary 由文本值反向编码
 //!   （引擎只产出文本行 + 列类型，SPEC 10 §3/§8）
 
-use dendro_sql::SqlError;
-use dendro_sql::wire::{ColType, SqlValue};
+use dendro_ir::wire::SqlError;
+use dendro_ir::wire::{ColType, SqlValue};
 
 use crate::parse;
 
@@ -135,14 +135,14 @@ fn value_to_text(v: &SqlValue) -> String {
         SqlValue::Bool(b) => b.to_string(),
         SqlValue::Int32(i) => i.to_string(),
         SqlValue::Int64(i) => i.to_string(),
-        SqlValue::Float64(f) => dendro_sql::wire::format_f64(*f),
+        SqlValue::Float64(f) => dendro_ir::wire::format_f64(*f),
         SqlValue::Utf8(s) => s.clone(),
         SqlValue::Bytes(b) => format!(
             "\\x{}",
             b.iter().map(|x| format!("{x:02x}")).collect::<String>()
         ),
-        SqlValue::Date32(d) => dendro_sql::wire::format_date(*d),
-        SqlValue::TimestampMs(ms) => dendro_sql::wire::format_ts_ms(*ms),
+        SqlValue::Date32(d) => dendro_ir::wire::format_date(*d),
+        SqlValue::TimestampMs(ms) => dendro_ir::wire::format_ts_ms(*ms),
     }
 }
 

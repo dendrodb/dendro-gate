@@ -53,7 +53,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use dendro_sql::wire::{ConnSession, WireSession};
+use dendro_ir::wire::{ConnSession, WireSession};
 
 /// 每连接一个会话的工厂（生产由 dendro-core `Database` 适配；测试注入 mock）。
 pub type SessionFactory = Arc<dyn Fn() -> Box<dyn WireSession> + Send + Sync>;
@@ -67,7 +67,7 @@ pub struct PgConfig {
     pub password: Option<String>,
     /// 连接数守卫（S-3）：超限回 FATAL 53300 后断开；None = 不限。
     /// 由服务器装配提供（PG/MySQL 共享同一计数器）
-    pub conn_guard: Option<std::sync::Arc<dendro_sql::wire::ConnGuard>>,
+    pub conn_guard: Option<std::sync::Arc<dendro_ir::wire::ConnGuard>>,
     /// Some → SSLRequest 回 'S' 并升级 TLS（rustls 服务端）；
     /// None → 保持 v1 行为：回 'N'，继续明文 startup。
     pub tls: Option<Arc<rustls::ServerConfig>>,
@@ -225,7 +225,7 @@ pub fn handle_connection<T: Read + Write + Send + 'static>(
     let mut pg = PgStream::new(stream);
 
     // 传输声明方言（唯一赋值点）：PG 二进制协议线 = Pg 档案
-    sess.set_dialect(dendro_sql::SqlDialect::Pg);
+    sess.set_dialect(dendro_ir::wire::SqlDialect::Pg);
 
     // startup + 认证（SPEC 06 §2.1）；None = 连接应关闭（已发错误或对端断开）
     let Some((params, key)) = startup::handshake(&mut pg, &cfg)? else {

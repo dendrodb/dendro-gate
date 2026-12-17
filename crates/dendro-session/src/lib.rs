@@ -16,11 +16,11 @@ use dendro_parse::statement::{
     parse_statements, Attr, CreateTable, Delete, Dialect, Expr, Insert, JoinKind, Module,
     Operation, OrderItem, Query, Script, SelectItem, Stmt, TableRef, Type, Update, ValueDef,
 };
-use dendro_sql::wire::{
+use dendro_ir::wire::{
     days_from_civil, to_text, ColType, ColumnMeta, Output, PrepareMeta,
     RecordSet, SqlValue, WireResult, WireSession,
 };
-use dendro_sql::{SqlDialect, SqlError};
+use dendro_ir::wire::{SqlDialect, SqlError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum UnaryOp {

@@ -4,7 +4,7 @@
 //! 由 wire 层自判为 FATAL 并断连。
 
 use crate::codec::BeMessage;
-use dendro_sql::SqlError;
+use dendro_ir::wire::SqlError;
 
 /// 语句执行错误：severity=ERROR，连接保持
 pub fn error_response(e: &SqlError) -> BeMessage {

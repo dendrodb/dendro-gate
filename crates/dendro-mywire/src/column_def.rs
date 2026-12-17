@@ -8,7 +8,7 @@
 //! ```
 
 use crate::codec::write_lenenc_str;
-use dendro_sql::wire::{ColType, ColumnMeta};
+use dendro_ir::wire::{ColType, ColumnMeta};
 
 /// MySQL 列类型码
 pub const MYSQL_TYPE_TINY: u8 = 1;

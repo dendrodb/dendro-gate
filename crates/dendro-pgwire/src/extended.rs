@@ -14,9 +14,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use dendro_sql::wire::{ColType, ColumnMeta, Output, SqlValue};
-use dendro_sql::wire::{PrepareMeta, WireSession};
-use dendro_sql::SqlError;
+use dendro_ir::wire::{ColType, ColumnMeta, Output, SqlValue};
+use dendro_ir::wire::{PrepareMeta, WireSession};
+use dendro_ir::wire::SqlError;
 
 use crate::codec::{BeMessage, FeMessage, PgStream};
 use crate::error::{self, codes};
@@ -121,7 +121,7 @@ pub(crate) fn handle_message(
         } => {
             if let Some(message) = simple_query::unsupported_statement(&sql) {
                 st.in_error = true;
-                pg.send(&error::error_response(&dendro_sql::SqlError::new(
+                pg.send(&error::error_response(&dendro_ir::wire::SqlError::new(
                     error::codes::FEATURE_NOT_SUPPORTED,
                     message,
                 )));
