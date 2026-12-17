@@ -340,7 +340,7 @@ dependencies = [
 [[package]]
 name = "dendro-parse"
 version = "0.1.0"
-source = "git+https://github.com/dendrodb/dendro-parse.git?rev=a3983874e127cadfe99ef4cdb931b37790ed2877#a3983874e127cadfe99ef4cdb931b37790ed2877"
+source = "git+https://github.com/dendrodb/dendro-parse.git?rev=f1f31904d852443e7d91e04b0ae95dbbe886a923#f1f31904d852443e7d91e04b0ae95dbbe886a923"
 dependencies = [
  "dendro-ir",
  "dendro-peg-rust-parser",
