@@ -25,8 +25,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: dendro-gate-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
-          restore-keys: dendro-gate-${{ runner.os }}-
+          key: dendro-gateway-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: dendro-gateway-${{ runner.os }}-
       - name: install psql (driver smoke, Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y postgresql-client
