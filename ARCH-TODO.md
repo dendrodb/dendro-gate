@@ -7,8 +7,8 @@
 
 - [x] **SA1 wire 与 engine 的边界（2026-12-17 参考闭环）**
   - 边界：`dendro-sql` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = 协议编解码；
-    `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB 归一化 Statement AST，
-    表达式对齐 `dendro-ir` SSA（纯前端，无 IO；DuckDB 为 SQLite 兼容子集）；
+    `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB（含 DuckDB 扩展 + CTE/子查询/
+    集合运算/窗口）归一化 Statement AST，表达式对齐 `dendro-ir` SSA（纯前端，无 IO）；
     `dendro-session` = 参考 `WireSession` 内存会话运行时（catalog/DDL/DML/查询/事务/预编译）；
     `dendro-gateway` = 服务装配（可经
     `start_with_factory` 注入其它引擎）。

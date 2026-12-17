@@ -21,4 +21,4 @@ authors = ["dendro contributors"]
 
 [workspace.dependencies]
 thiserror = "2"
-dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "2c4b1438385665bbe94dbda6413b220fbaf8c5cf" }
+dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "ab919ee23f9d634f5bd2a0e2f1f2b32bb079baf4" }

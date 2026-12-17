@@ -10,20 +10,31 @@
 ```
 dendro-sql                  wire types / WireSession trait / ConnGuard / SqlError
 dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
-dendro-parse::statement     PG/MySQL/SQLite/DuckDB(SQLite 兼容) -> IR 对齐 Statement AST（纯前端）
+dendro-parse::statement     PG/MySQL/SQLite/DuckDB(含扩展) -> IR 对齐 Statement AST（纯前端）
 dendro-session              参考内存会话运行时（catalog/DDL/DML/查询/事务/预编译）
 dendro-gateway              服务装配（监听/TLS/认证/生命周期）+ dendro-gate CLI
 ```
 
 `dendro-parse::statement::parse_statements(sql, Dialect::{Pg,Mysql,Sqlite,Duckdb})`
-将四方言解析为同一 Statement AST（`Script { dialect, module, statements, params }`）：
-语句结构保留为 AST 字段，**所有 SQL 表达式与列类型都是 `Script.module` 中的
+将四方言解析为同一 Statement AST（`Script { dialect, module, statements, params, subqueries }`）：
+语句结构保留为 AST 字段（含 CTE、子查询、集合运算、窗口/命名窗口、DuckDB
+star 修饰与 PIVOT/UNPIVOT），**所有 SQL 表达式与列类型都是 `Script.module` 中的
 `dendro-ir` SSA 值**（`std.literal`/`std.field`/`std.compare`/`std.arith`/
-`std.logic`/`std.cast`/`std.case`/`std.function` 等标准通道 op；无自定义平行
-表达式树），并由 `dendro_ir::verify` 校验。DuckDB 入口使用 SQLite 兼容子集，
-DuckDB 专有语法（EXCLUDE/PIVOT/QUALIFY 等）显式 `0A000`。不支持语句显式返回
-`ParseError::Unsupported`（SQLSTATE `0A000`），语法错误为 `42601`。
-参考会话 `dendro_session::MemorySession` 直接解释该 IR 表达式树；没有第三方 SQL parser 依赖。
+`std.logic`/`std.cast`/`std.case`/`std.function`/`std.array_literal` 等标准通道
+op；无自定义平行表达式树），并由 `dendro_ir::verify` 校验。SQLite 直连与 DuckDB
+共用 SQLite 兼容前端；DuckDB 扩展由 PEG parse tree 补充（EXCLUDE/REPLACE/RENAME、
+PIVOT/UNPIVOT、QUALIFY、GROUP/ORDER BY ALL、FROM-first、DISTINCT ON、LIMIT
+PERCENT、TRY_CAST、INTERVAL/list/struct/map、CTE/子查询/集合运算/窗口等）。
+尚未覆盖的 DuckDB 专用 DDL/DML/utility 语句族显式 `0A000`；语法错误为 `42601`。
+SQLite 直连与 DuckDB 共用同一 SQLite 兼容前端，DuckDB 扩展由 DuckDB PEG
+parse tree 补充：`EXCLUDE/EXCEPT`、`REPLACE`、`RENAME`、`PIVOT`/`UNPIVOT`、
+`QUALIFY`、`GROUP BY ALL`/`ORDER BY ALL`、FROM-first、`DISTINCT ON`、
+`LIMIT … PERCENT`、`TRY_CAST`、`INTERVAL`/list/struct/map、窗口函数与命名窗口、
+CTE（含递归）、子查询（标量/EXISTS/IN/FROM 派生表）、集合运算
+（UNION/INTERSECT/EXCEPT，含 ALL/BY NAME）均映射到 Statement AST；尚未覆盖的
+DuckDB 专用 DDL/DML/utility 语句族显式返回 `0A000`。参考会话
+`dendro_session::MemorySession` 直接解释该 IR 表达式树；没有第三方 SQL parser
+依赖。
 
 ## 构建与启动
 

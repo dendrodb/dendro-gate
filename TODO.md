@@ -4,8 +4,8 @@
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）
 - 边界：`dendro-sql`/`dendro-pgwire`/`dendro-mywire` = wire protocol；
-  `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB 归一化 Statement AST,
-  表达式对齐 `dendro-ir` SSA（解析逻辑不在本仓）；
+  `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB（扩展+CTE/子查询/集合运算/窗口）
+  归一化 Statement AST, 表达式对齐 `dendro-ir` SSA（解析逻辑不在本仓）；
   `dendro-gateway` = 可部署服务装配；`dendro-session` = 参考内存会话运行时；spec 见
   `dendro-ir/spec/wire.allium`、`spec/gateway.allium`
 - 架构问题见 [ARCH-TODO.md](ARCH-TODO.md)

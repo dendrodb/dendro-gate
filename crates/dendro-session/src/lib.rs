@@ -1177,7 +1177,7 @@ fn expand_items(
     let mut out = Vec::new();
     for item in items {
         match item {
-            SelectItem::Wildcard { table } => {
+            SelectItem::Wildcard { table, .. } => {
                 let mut matched = false;
                 for binding in schema {
                     if let Some(qualifier) = table {
@@ -1233,7 +1233,7 @@ fn describe_items(
     let mut out = Vec::new();
     for item in items {
         match item {
-            SelectItem::Wildcard { table } => {
+            SelectItem::Wildcard { table, .. } => {
                 let mut matched = false;
                 for binding in schema {
                     if let Some(qualifier) = table {
@@ -1298,6 +1298,13 @@ fn table_ref_schema(table_ref: &TableRef, catalog: &Catalog) -> WireResult<Vec<C
             schema.extend(table_ref_schema(right, catalog)?);
             Ok(schema)
         }
+        TableRef::Subquery { .. }
+        | TableRef::TableFunction { .. }
+        | TableRef::Values { .. }
+        | TableRef::Pivot { .. }
+        | TableRef::Unpivot { .. } => Err(SqlError::not_supported(
+            "non-wire Statement AST table reference is not executable in the reference session",
+        )),
     }
 }
 
@@ -1325,6 +1332,7 @@ fn eval_table_ref(
             right,
             kind,
             on,
+            ..
         } => {
             let left_relation = eval_table_ref(module, left, catalog, params, cancel)?;
             let right_relation = eval_table_ref(module, right, catalog, params, cancel)?;
@@ -1373,6 +1381,13 @@ fn eval_table_ref(
             }
             Ok(Relation { schema, rows })
         }
+        TableRef::Subquery { .. }
+        | TableRef::TableFunction { .. }
+        | TableRef::Values { .. }
+        | TableRef::Pivot { .. }
+        | TableRef::Unpivot { .. } => Err(SqlError::not_supported(
+            "non-wire Statement AST table reference is not executable in the reference session",
+        )),
     }
 }
 
