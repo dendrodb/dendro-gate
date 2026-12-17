@@ -6,21 +6,21 @@
 - 边界：`dendro-sql`/`dendro-pgwire`/`dendro-mywire` = wire protocol；
   `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB 归一化 Statement AST,
   表达式对齐 `dendro-ir` SSA（解析逻辑不在本仓）；
-  `dendro-gateway` = 可部署服务装配 + 参考内存引擎；spec 见
+  `dendro-gateway` = 可部署服务装配；`dendro-session` = 参考内存会话运行时；spec 见
   `dendro-ir/spec/wire.allium`、`spec/gateway.allium`
 - 架构问题见 [ARCH-TODO.md](ARCH-TODO.md)
 
 ## P0 — 端到端可用
 
 - [x] **SQ1 引擎适配：实现 WireSession（参考内存引擎，2026-12-17）**
-  - 完成：`crates/dendro-gateway` 增加 `GatewaySession`（catalog/DDL/DML/查询
+  - 完成：`crates/dendro-session` 增加 `MemorySession`（catalog/DDL/DML/查询
     SELECT/事务 BEGIN-COMMIT-ROLLBACK/预编译/取消轮询/约束检查）与 `dendro-gate`
     CLI/服务装配；解析/归一化在 `dendro-parse::statement`（四方言共用，表达式为
     `dendro-ir` SSA）；
     psql 手工冒烟覆盖 `CREATE TABLE`/多行 `INSERT ... RETURNING`/`SELECT`/
-    `UPDATE`/扩展协议 `\bind`/Ctrl-C 优雅退出；`crates/dendro-gateway/tests/engine.rs`
+    `UPDATE`/扩展协议 `\bind`/Ctrl-C 优雅退出；`crates/dendro-session/tests/session.rs` 与 `crates/dendro-gateway/tests/server.rs`
     覆盖 7 组引擎/服务测试，wire 全量测试经回环 TCP 通过。
-  - 边界：引擎为 in-memory 参考实现（无持久化/索引/优化器），复杂 SQL 显式 0A000；
+  - 边界：`dendro-session` 为 in-memory 参考会话运行时（无持久化/索引/优化器），复杂 SQL 显式 0A000；
     可经 `start_with_factory` 注入其它 `WireSession`。JDBC/Connector 驱动冒烟仍待补。
 
 - [x] **SQ2 TLS 升级（可选，rustls/ring）**
@@ -46,7 +46,7 @@
   - 验收：JDBC `setFetchSize`/游标可用；大结果集不整表物化。
 
 - [x] **SQ4 事务状态与 command tag 贯通（参考引擎）**
-  - 完成：`GatewaySession` 实现 I/T/E 状态（含 PG abort 态 25P02 直到 ROLLBACK）、
+  - 完成：`MemorySession` 实现 I/T/E 状态（含 PG abort 态 25P02 直到 ROLLBACK）、
     BEGIN/COMMIT/ROLLBACK 快照语义；INSERT/UPDATE/DELETE/DDL command tag 与
     affected 正确；`tests/engine.rs` 覆盖提交/回滚/abort。
   - 验收（剩余）：真实持久化引擎事务并发/隔离级别。
@@ -63,8 +63,8 @@
     （generation 保证迟到的看门狗不会误伤下一条语句）。测试见
     `crates/dendro-pgwire/tests/timeout.rs`（6 例）与 `cancel.rs` 单元测试。
   - 现状：PG CancelRequest 与 statement_timeout 的 wire 层均已闭环；
-    参考引擎 `GatewaySession` 在语句/查询/连接行循环轮询 `cancel_token()`，
-    `tests/engine.rs` 验证 57014。`dendro-gateway` 服务装配支持 Ctrl-C 优雅停止。
+    参考引擎 `MemorySession` 在语句/查询/连接行循环轮询 `cancel_token()`，
+    `crates/dendro-session/tests/session.rs` 验证 57014。`dendro-gateway` 服务装配支持 Ctrl-C 优雅停止。
   - 剩余：引擎侧 deadline 语义（长 JOIN 细分轮询点可继续补强）；
     `idle_in_transaction_session_timeout`；多实例 gateway 的 pid→后端节点路由
     （跨节点取消）；`pg_stat_activity` 可见性。

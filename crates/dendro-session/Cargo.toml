@@ -1,0 +1,15 @@
+[package]
+name = "dendro-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Reference in-memory SQL session runtime (catalog, DDL/DML/query, transactions, prepared statements) over IR-aligned statement IR"
+publish = false
+
+[lib]
+name = "dendro_session"
+path = "src/lib.rs"
+
+[dependencies]
+dendro-sql = { path = "../.." }
+dendro-parse = { workspace = true }

@@ -1,10 +1,11 @@
-//! Reference embedded session engine for the wire gateway.
+//! Reference in-memory SQL session runtime (`dendro-session`).
 //!
-//! Statement parsing and normalization stay in `dendro-parse`
-//! (`statement::parse_statements`).  This module owns only catalog storage and
-//! execution: an in-memory table store, basic SQL expressions, DDL/DML, query
-//! evaluation, per-session transactions and prepared statements.  Unsupported
-//! forms fail explicitly; there is no silent drop.
+//! This crate is intentionally not named `dendro-engine` (too broad for a
+//! database system) or `dendro-frontend` (reserved for parsing/normalization
+//! in `dendro-parse`): it owns one session-scoped execution runtime — an
+//! in-memory catalog, DDL/DML/query evaluation, transaction snapshots,
+//! prepared statements and cancellation polling — implementing the wire
+//! `WireSession` contract over the IR-aligned Statement AST.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -64,8 +65,8 @@ impl MemoryDatabase {
         Self::default()
     }
 
-    pub fn connect(&self) -> GatewaySession {
-        GatewaySession {
+    pub fn connect(&self) -> MemorySession {
+        MemorySession {
             catalog: self.catalog.clone(),
             dialect: SqlDialect::Pg,
             user: "dendro".to_string(),
@@ -164,7 +165,7 @@ struct Prepared {
 }
 
 /// One connection's wire session (`WireSession` implementation).
-pub struct GatewaySession {
+pub struct MemorySession {
     catalog: Arc<Mutex<Catalog>>,
     dialect: SqlDialect,
     user: String,
@@ -175,7 +176,7 @@ pub struct GatewaySession {
     vars: BTreeMap<String, String>,
 }
 
-impl GatewaySession {
+impl MemorySession {
     pub fn memory() -> Self {
         MemoryDatabase::new().connect()
     }
@@ -773,7 +774,7 @@ fn default_show_value(name: &str, dialect: SqlDialect) -> Option<String> {
     })
 }
 
-impl WireSession for GatewaySession {
+impl WireSession for MemorySession {
     fn exec(&mut self, sql: &str) -> WireResult<Vec<Output>> {
         self.check_cancel()?;
         let script = match parse_statements(sql, self.wire_dialect()) {
@@ -874,7 +875,7 @@ impl WireSession for GatewaySession {
     }
 }
 
-impl GatewaySession {
+impl MemorySession {
     fn infer_param_types(&self, script: &Script, hint: &[ColType]) -> WireResult<Vec<ColType>> {
         let mut types = vec![ColType::Utf8; script.params];
         let mut from_hint = vec![false; script.params];
@@ -3188,7 +3189,7 @@ fn now_millis() -> i64 {
 }
 
 // Keep helper used in tests / future type display without dead-code noise.
-impl GatewaySession {
+impl MemorySession {
     pub fn current_user(&self) -> &str {
         &self.user
     }

@@ -9,7 +9,8 @@
   - 边界：`dendro-sql` = wire-only 契约；`dendro-pgwire`/`dendro-mywire` = 协议编解码；
     `dendro-parse::statement` = PG/MySQL/SQLite/DuckDB 归一化 Statement AST，
     表达式对齐 `dendro-ir` SSA（纯前端，无 IO；DuckDB 为 SQLite 兼容子集）；
-    `dendro-gateway` = 服务装配 + 参考 `WireSession` 内存引擎（可经
+    `dendro-session` = 参考 `WireSession` 内存会话运行时（catalog/DDL/DML/查询/事务/预编译）；
+    `dendro-gateway` = 服务装配（可经
     `start_with_factory` 注入其它引擎）。
   - 验收：gate workspace 全量测试 + psql CRUD/\bind 冒烟 + Windows CI；版本矩阵
     仍按 SQ11 跟踪。
@@ -56,7 +57,7 @@
   - 验收：兼容矩阵 CI + 驱动冒烟（psql/JDBC/mysql client）。
 
 - [ ] **SA6 命名与职责命名学**
-  - 现状：gate 已收口为 wire-only core + `dendro-gateway` 装配/参考引擎；
+  - 现状：gate 已收口为 wire-only core + `dendro-gateway` 装配 + `dendro-session` 参考运行时；
     “wire+frontend gateway” 改为 “wire + server assembly + pluggable engine”。
   - 方向：确认新名（dendro-gate/sqlgate/sqlwg）。
   - 验收：ADR + 全仓引用更新。
@@ -118,8 +119,8 @@
     24 套件 163 通过零失败。
 
 - [x] **SA12 — 可部署网关与 Windows 兼容**（2026-12-17）
-  - `crates/dendro-gateway`：`MemoryDatabase`/`GatewaySession` 参考引擎、
-    `GatewayConfig`/`start_with_factory`/`start_with_shutdown` 服务装配、
+  - `crates/dendro-session`：`MemoryDatabase`/`MemorySession` 参考会话运行时；
+    `crates/dendro-gateway`：`GatewayConfig`/`start_with_factory`/`start_with_shutdown` 服务装配、
     `dendro-gate` CLI（参数/环境变量、TLS、认证、连接上限、语句超时、Ctrl-C）。
   - `serve_listener_with_shutdown`（PG/MySQL）：跨平台非阻塞 accept 轮询；
     wire 测试全部改用回环 TCP `socket_pair`，无 `UnixStream`/Unix-only 测试依赖；

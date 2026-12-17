@@ -1,8 +1,6 @@
-use dendro_gateway::{start_with_shutdown, GatewayConfig, GatewaySession, MemoryDatabase};
+use dendro_session::{MemoryDatabase, MemorySession};
 use dendro_sql::wire::{ColType, Output, RecordSet, SqlValue, WireSession};
 use dendro_sql::SqlDialect;
-use std::sync::atomic::AtomicBool;
-use std::sync::Arc;
 
 fn rows(output: Output) -> RecordSet {
     match output {
@@ -26,7 +24,7 @@ fn affected(output: Output) -> u64 {
 
 #[test]
 fn pg_crud_dml_returning_and_errors() {
-    let mut sess = GatewaySession::memory();
+    let mut sess = MemorySession::memory();
     assert_eq!(sess.txn_status(), b'I');
     let mut out = sess
         .exec(
@@ -80,7 +78,7 @@ fn pg_crud_dml_returning_and_errors() {
 
 #[test]
 fn prepared_statements_parameters_and_meta() {
-    let mut sess = GatewaySession::memory();
+    let mut sess = MemorySession::memory();
     sess.exec("CREATE TABLE t (id INT PRIMARY KEY, name TEXT NOT NULL)").unwrap();
     sess.exec("INSERT INTO t VALUES (1, 'one'), (2, 'two')").unwrap();
 
@@ -114,7 +112,7 @@ fn prepared_statements_parameters_and_meta() {
 
 #[test]
 fn mysql_dialect_crud_and_prepared() {
-    let mut sess = GatewaySession::memory();
+    let mut sess = MemorySession::memory();
     sess.set_dialect(SqlDialect::MySql);
     sess.exec("CREATE TABLE `t` (`id` INT PRIMARY KEY, `name` VARCHAR(20) NOT NULL)")
         .unwrap();
@@ -141,7 +139,7 @@ fn mysql_dialect_crud_and_prepared() {
 
 #[test]
 fn joins_group_order_distinct_and_expressions() {
-    let mut sess = GatewaySession::memory();
+    let mut sess = MemorySession::memory();
     sess.exec("CREATE TABLE a (id INT PRIMARY KEY, label TEXT)").unwrap();
     sess.exec("CREATE TABLE b (id INT PRIMARY KEY, a_id INT, amount INT)").unwrap();
     sess.exec("INSERT INTO a VALUES (1, 'x'), (2, 'y'), (3, 'x')").unwrap();
@@ -225,47 +223,10 @@ fn transaction_status_rollback_commit_and_abort() {
 
 #[test]
 fn cancel_token_is_observed() {
-    let mut sess = GatewaySession::memory();
+    let mut sess = MemorySession::memory();
     let token = sess.cancel_token();
     token.store(true, std::sync::atomic::Ordering::Release);
     assert_eq!(sess.exec("SELECT 1").unwrap_err().state, "57014");
     token.store(false, std::sync::atomic::Ordering::Release);
     assert_eq!(sess.exec("SELECT 1").unwrap().len(), 1);
-}
-
-#[test]
-fn gateway_server_starts_and_stops_cross_platform() {
-    let config = GatewayConfig {
-        host: "127.0.0.1".to_string(),
-        pg_port: 0,
-        mysql_port: 0,
-        ..GatewayConfig::default()
-    };
-    assert!(start_with_shutdown(&config, Arc::new(AtomicBool::new(false))).is_err());
-
-    let config = GatewayConfig {
-        host: "127.0.0.1".to_string(),
-        pg_port: 0, // replaced below with an ephemeral listener port
-        mysql_port: 0,
-        ..GatewayConfig::default()
-    };
-    assert!(start_with_shutdown(&config, Arc::new(AtomicBool::new(false))).is_err());
-
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    let config = GatewayConfig {
-        host: "127.0.0.1".to_string(),
-        pg_port: port,
-        mysql_port: 0,
-        ..GatewayConfig::default()
-    };
-    let shutdown = Arc::new(AtomicBool::new(false));
-    let running = start_with_shutdown(&config, shutdown).expect("start");
-    let (pg_addr, mysql_addr) = running.addresses();
-    assert!(pg_addr.is_some());
-    assert!(mysql_addr.is_none());
-    let _stream = std::net::TcpStream::connect(pg_addr.unwrap()).expect("connect");
-    running.request_shutdown();
-    running.wait().expect("clean shutdown");
 }

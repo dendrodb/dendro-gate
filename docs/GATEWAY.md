@@ -2,8 +2,8 @@
 
 > 状态：2026-12-17。`dendro-gate` workspace 现在包含可执行网关
 > `dendro-gate`（package `dendro-gateway`）。`dendro-sql` 仍保持 wire-only
-> 契约；SQL 解析/归一化在 `dendro-parse::statement`；执行引擎是参考实现
-> （in-memory），可替换。
+> 契约；SQL 解析/归一化在 `dendro-parse::statement`；参考执行运行时在独立
+> crate `dendro-session`（in-memory，可替换）。
 
 ## 组件
 
@@ -11,7 +11,8 @@
 dendro-sql                  wire types / WireSession trait / ConnGuard / SqlError
 dendro-pgwire | -mywire     PG v3 / MySQL v10 协议（std::net + thread，rustls 可选 TLS）
 dendro-parse::statement     PG/MySQL/SQLite/DuckDB(SQLite 兼容) -> IR 对齐 Statement AST（纯前端）
-dendro-gateway              服务装配 + 参考 WireSession 引擎 + dendro-gate CLI
+dendro-session              参考内存会话运行时（catalog/DDL/DML/查询/事务/预编译）
+dendro-gateway              服务装配（监听/TLS/认证/生命周期）+ dendro-gate CLI
 ```
 
 `dendro-parse::statement::parse_statements(sql, Dialect::{Pg,Mysql,Sqlite,Duckdb})`
@@ -22,7 +23,7 @@ dendro-gateway              服务装配 + 参考 WireSession 引擎 + dendro-ga
 表达式树），并由 `dendro_ir::verify` 校验。DuckDB 入口使用 SQLite 兼容子集，
 DuckDB 专有语法（EXCLUDE/PIVOT/QUALIFY 等）显式 `0A000`。不支持语句显式返回
 `ParseError::Unsupported`（SQLSTATE `0A000`），语法错误为 `42601`。
-参考引擎 `GatewaySession` 直接解释该 IR 表达式树；没有第三方 SQL parser 依赖。
+参考会话 `dendro_session::MemorySession` 直接解释该 IR 表达式树；没有第三方 SQL parser 依赖。
 
 ## 构建与启动
 
@@ -62,9 +63,17 @@ CLI（同时支持同名环境变量）：
 - CI 矩阵：`ubuntu-latest` + `windows-latest` 全量 `cargo test --locked --workspace`；
   本地可额外做 `cargo check --workspace --target x86_64-pc-windows-gnu`。
 - 嵌入方可调用 `start_with_factory(config, factory, shutdown)` 注入自定义
-  `WireSession` 工厂；`start_with_shutdown` 使用参考内存引擎。
+  `WireSession` 工厂；`start_with_shutdown` 使用 `dendro-session` 的
+  `MemoryDatabase`/`MemorySession` 参考实现。
 
-## 参考引擎能力边界
+### 命名说明：为什么是 `dendro-session`
+
+这是一个数据库系统：`engine` 容易被理解为完整存储/查询/优化引擎；`frontend`
+已是 `dendro-parse` 的解析/归一化职责；`query` 又小于实际范围（还包含 DDL、
+DML、事务与预编译）。`dendro-session` 准确描述按连接/会话持有的参考执行运行时，
+gateway 只做服务端装配与 wire 协议组合。
+
+## 参考会话运行时能力边界
 
 支持（归一化后执行）：
 

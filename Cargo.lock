@@ -287,8 +287,8 @@ version = "0.1.0"
 dependencies = [
  "ctrlc",
  "dendro-mywire",
- "dendro-parse",
  "dendro-pgwire",
+ "dendro-session",
  "dendro-sql",
  "tracing",
 ]
@@ -357,6 +357,14 @@ dependencies = [
  "rustls 0.23.49",
  "rustls-pemfile 2.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "tracing",
+]
+
+[[package]]
+name = "dendro-session"
+version = "0.1.0"
+dependencies = [
+ "dendro-parse",
+ "dendro-sql",
 ]
 
 [[package]]

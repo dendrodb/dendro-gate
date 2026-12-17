@@ -8,8 +8,11 @@
 - `src/error.rs`：带 SQLSTATE 的 `SqlError`（PG/MySQL 协议层共用）；
 - `src/dialect.rs`：wire 方言标识 `SqlDialect::{Pg, MySql}`；
 - `crates/dendro-pgwire` / `crates/dendro-mywire`：pgwire / mywire 协议实现与驱动冒烟；
+- `crates/dendro-session`：参考内存会话运行时 `dendro-session`（catalog、DDL/DML/查询、
+  事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA）；
+  命名为 `session` 而非过宽的 `engine` 或 `frontend`；
 - `crates/dendro-gateway`：可部署网关装配（`dendro-gate` CLI、监听生命周期、TLS/认证、
-  参考内存 `WireSession` 引擎；可注入自定义工厂）。部署与 Windows 说明见
+  服务组合与可注入 `SessionFactory`）。部署与 Windows 说明见
   [docs/GATEWAY.md](docs/GATEWAY.md)。
 
 ```sh

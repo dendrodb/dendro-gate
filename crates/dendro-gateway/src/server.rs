@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use dendro_sql::wire::{ConnGuard, WireSession};
 
-use crate::engine::MemoryDatabase;
+use dendro_session::MemoryDatabase;
 
 /// Per-connection session factory shared by PG/MySQL listeners.
 pub type SessionFactory = Arc<dyn Fn() -> Box<dyn WireSession> + Send + Sync>;

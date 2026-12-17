@@ -32,7 +32,7 @@ entity RunningGateway {
     shutdown_requested: Boolean
 }
 
-entity GatewaySession {
+entity MemorySession {
     dialect: Protocol
     txn_status: TxnStatus
     prepared_count: Integer
@@ -95,17 +95,17 @@ rule TlsFlagIsBoolean {
 }
 
 rule SessionTxnStatusIsValid {
-    when: session: GatewaySession.created
+    when: session: MemorySession.created
     ensures: session.txn_status = idle or session.txn_status = in_transaction or session.txn_status = failed
 }
 
 rule SessionDialectIsWireDialect {
-    when: session: GatewaySession.created
+    when: session: MemorySession.created
     ensures: session.dialect = pg or session.dialect = mysql
 }
 
 rule SessionPreparedAndParamCountsAreNonNegative {
-    when: session: GatewaySession.created
+    when: session: MemorySession.created
     ensures: session.prepared_count >= 0 and session.parameter_count >= 0
 }
 
