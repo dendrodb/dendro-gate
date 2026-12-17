@@ -36,5 +36,7 @@ jobs:
           python3 -m venv .venv
           .venv/bin/pip install pymysql
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: scope guard (wire-only PG/MySQL)
+        run: cargo test --locked -p dendro-gateway --test scope_guard
       - name: cargo test (PG/MySQL wire + gateway + Windows/Linux)
         run: cargo test --locked --workspace

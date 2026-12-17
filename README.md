@@ -28,18 +28,19 @@ cargo build --release -p dendro-gateway --bin dendro-gateway
 ./target/release/dendro-gateway --host 127.0.0.1 --pg-port 5432 --mysql-port 13306
 ```
 
-`dendro-parse::statement` 提供 PG/MySQL/SQLite/DuckDB（含 DuckDB 扩展：EXCLUDE/
-PIVOT/QUALIFY 等，及 CTE/子查询/集合运算/窗口；DuckDB 非查询语句族映射为结构化
-`Stmt::Command` 信封，DML 扩展含 INSERT BY NAME/ON CONFLICT/RETURNING、UPDATE
-FROM/元组赋值、DELETE USING，表达式与内嵌查询均落入 IR）共用的 Statement AST，
-表达式与列类型落在 `dendro-ir` SSA；解析逻辑不在 gate 内，gateway 直接解释该 IR
-表达式树并执行 wire 会话。参考会话仅执行 PG/MySQL 核心子集，`Stmt::Command` 与
-参考会话未实现的扩展在执行期显式返回 `0A000`。
+本仓是 **PG/MySQL wire-only** 网关：`dendro-parse::statement::parse_statements`
+以 `Dialect::{Pg, Mysql}` 归一化到 IR 对齐 Statement AST（结构化语句字段；所有
+表达式与列类型落在 `dendro-ir` SSA），gateway 直接解释该 IR 表达式树并执行 wire
+会话。解析逻辑不在 gate 内；参考会话仅执行 PG/MySQL 核心子集，未实现构造显式
+返回 `0A000`。
+
+> **硬约束**：`dendro-gateway` 不支持 SQLite / DuckDB，禁止在本仓增加相关解析、
+> 执行、dialect、后端、依赖、测试或文档承诺；嵌入式 SQLite/DuckDB 入口在独立仓
+> `dendro-embed`。详见 [AGENTS.md](AGENTS.md) 与 `tests/scope_guard.rs`（CI 强制）。
 
 SQL 文本解析、AST/trivia、lowering、统一 IR、IR→SQL 还原、全量 e2e 语料门禁、
 目标方言 oracle 与生成器回归全部在 **dendro-parse**（IR 定义在 **dendro-ir**）。
-本仓不含第三方 SQL 解析器依赖，也不处理 SQLite / SLT(Duck) / DuckDB 等
-无 wire 协议的直连方言。
+本仓不含第三方 SQL 解析器依赖。
 
 验证：
 

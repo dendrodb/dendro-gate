@@ -1,5 +1,7 @@
 # TODO — dendro-gateway（PG/MySQL wire gateway）
 
+> **硬约束**：本仓仅 PG/MySQL wire；不支持且禁止新增 SQLite / DuckDB 相关支持（见 `AGENTS.md`，`tests/scope_guard.rs` + CI 强制）。嵌入式入口在 `dendro-embed`。
+
 > 仓库名 `dendro-gateway`；wire-only 契约已上移至 `dendro-ir::wire`，仓库根为 `dendro-gateway` package + workspace 根（不再有 `dendro-sql` crate）。
 
 - 基线：`main` @ `13fd549`（2026-12-11 review）

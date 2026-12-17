@@ -11,36 +11,23 @@
 
 ```
 dendro-ir::wire             wire types / WireSession trait / ConnGuard / SqlError（IR 契约层）
-dendro-parse::statement     PG/MySQL/SQLite/DuckDB(含扩展) -> IR 对齐 Statement AST（纯前端）
+dendro-parse::statement     PG/MySQL -> IR 对齐 Statement AST（纯前端；仅消费 PG/MySQL）
 dendro-gateway（仓库根）     服务装配（监听/TLS/认证/生命周期）+ dendro-gateway CLI
 crates/dendro-pgwire | -mywire  PG v3 / MySQL v10 协议（gateway 依赖；rustls 可选 TLS）
 crates/dendro-session       参考内存会话运行时（gateway 依赖；catalog/DDL/DML/查询/事务/预编译）
 ```
 
-`dendro-parse::statement::parse_statements(sql, Dialect::{Pg,Mysql,Sqlite,Duckdb})`
-将四方言解析为同一 Statement AST（`Script { dialect, module, statements, params, subqueries }`）：
-语句结构保留为 AST 字段（含 CTE、子查询、集合运算、窗口/命名窗口、DuckDB
-star 修饰与 PIVOT/UNPIVOT），**所有 SQL 表达式与列类型都是 `Script.module` 中的
-`dendro-ir` SSA 值**（`std.literal`/`std.field`/`std.compare`/`std.arith`/
-`std.logic`/`std.cast`/`std.case`/`std.function`/`std.array_literal` 等标准通道
-op；无自定义平行表达式树），并由 `dendro_ir::verify` 校验。SQLite 直连与 DuckDB
-共用 SQLite 兼容前端；DuckDB 扩展由 PEG parse tree 补充（EXCLUDE/REPLACE/RENAME、
-PIVOT/UNPIVOT、QUALIFY、GROUP/ORDER BY ALL、FROM-first、DISTINCT ON、LIMIT
-PERCENT、TRY_CAST、INTERVAL/list/struct/map、CTE/子查询/集合运算/窗口等）。
-DuckDB 非查询语句族（ATTACH/COPY/MERGE、CREATE MACRO/TYPE/SEQUENCE、ALTER、
-SHOW/DESCRIBE/EXPLAIN 等）映射为结构化 `Stmt::Command` 信封（有序
-Keyword/Identifier/Literal/Operator/Expression/Query 部件，不做 raw SQL 回放）；
-INSERT BY NAME/OR REPLACE/OR IGNORE/ON CONFLICT、UPDATE FROM/元组赋值、DELETE
-USING 与 NATURAL/SEMI/ANTI/ASOF/POSITIONAL 连接均有显式 AST 字段；语法错误为
-`42601`。SQLite 直连与 DuckDB 共用同一 SQLite 兼容前端，DuckDB 扩展由 DuckDB
-PEG parse tree 补充：`EXCLUDE/EXCEPT`、`REPLACE`、`RENAME`、`PIVOT`/`UNPIVOT`、
-`QUALIFY`、`GROUP BY ALL`/`ORDER BY ALL`、FROM-first、`DISTINCT ON`、
-`LIMIT … PERCENT`、`TRY_CAST`、`INTERVAL`/list/struct/map、窗口函数与命名窗口、
-CTE（含递归）、子查询（标量/EXISTS/IN/FROM 派生表）、集合运算
-（UNION/INTERSECT/EXCEPT，含 ALL/BY NAME）均映射到 Statement AST。参考会话
+`dendro-parse::statement::parse_statements(sql, Dialect::{Pg, Mysql})`
+将 PG/MySQL 解析为同一 Statement AST（`Script { dialect, module, statements, params, subqueries }`）：
+语句结构保留为 AST 字段，**所有 SQL 表达式与列类型都是 `Script.module` 中的
+`dendro-ir` SSA 值**并由 `dendro_ir::verify` 校验。参考会话
 `dendro_session::MemorySession` 直接解释该 IR 表达式树，仅执行 PG/MySQL 核心子集；
-`Stmt::Command`、非 wire 表引用及参考会话未实现的 DML 扩展在执行期显式返回
-`0A000`，不会静默降级。没有第三方 SQL parser 依赖。
+非 wire 表引用、`Stmt::Command` 及参考会话未实现的扩展在执行期显式返回 `0A000`，
+不会静默降级。没有第三方 SQL parser 依赖。
+
+> **硬约束**：本仓仅支持 PG/MySQL wire。SQLite / DuckDB 在本仓明确不支持，禁止
+> 新增相关 dialect/后端/依赖/测试（见根目录 `AGENTS.md`，由 `tests/scope_guard.rs`
+> 与 CI 强制）；嵌入式 SQLite/DuckDB 入口属于独立仓 `dendro-embed`。
 
 ## Proxy 模式（同方言）
 
