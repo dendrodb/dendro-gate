@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::io;
 
-use dendro_ir::wire::{ColType, ColumnMeta, Output, SqlValue};
+use dendro_ir::wire::{to_text, ColType, ColumnMeta, Output, OutputSink, SqlValue, WireResult};
 use dendro_ir::wire::{PrepareMeta, WireSession};
 use dendro_ir::wire::SqlError;
 
@@ -82,6 +82,68 @@ impl ExtendedState {
             codes::INVALID_STATEMENT_NAME,
             format!("portal \"{name}\" does not exist"),
         )
+    }
+}
+
+
+/// Streaming Execute sink for PG extended protocol (no RowDescription; caller
+/// already described or client knows result format).
+struct PgExecuteSink<'a> {
+    pg: &'a mut PgStream,
+    columns: Vec<ColumnMeta>,
+    formats: Vec<i16>,
+    override_columns: Option<Vec<ColumnMeta>>,
+    rows: usize,
+    last_tag: String,
+}
+
+impl<'a> PgExecuteSink<'a> {
+    fn sink_err(e: io::Error) -> SqlError {
+        SqlError::io(format!("sink: {e}"))
+    }
+}
+
+impl OutputSink for PgExecuteSink<'_> {
+    fn command(&mut self, tag: &str, _affected: u64) -> WireResult<()> {
+        self.last_tag = tag.to_string();
+        self.pg.send(&BeMessage::CommandComplete(tag.to_string()));
+        self.pg.flush().map_err(Self::sink_err)
+    }
+
+    fn begin_rows(&mut self, columns: &[ColumnMeta]) -> WireResult<()> {
+        let mut columns = columns.to_vec();
+        if let Some(over) = &self.override_columns {
+            if over.len() == columns.len() {
+                columns = over.clone();
+            }
+        }
+        self.columns = columns;
+        self.rows = 0;
+        Ok(())
+    }
+
+    fn row(&mut self, row: &[SqlValue]) -> WireResult<()> {
+        let text_row: Vec<Option<String>> = row
+            .iter()
+            .map(|v| {
+                if v.is_null() {
+                    None
+                } else {
+                    Some(to_text(v.clone()))
+                }
+            })
+            .collect();
+        self.pg
+            .send(&simple_query::data_row(&self.columns, &text_row, &self.formats));
+        self.rows += 1;
+        self.pg.flush().map_err(Self::sink_err)
+    }
+
+    fn end_rows(&mut self) -> WireResult<()> {
+        let tag = format!("SELECT {}", self.rows);
+        self.last_tag = tag.clone();
+        self.pg.send(&BeMessage::CommandComplete(tag));
+        self.pg.flush().map_err(Self::sink_err)
     }
 }
 
@@ -240,6 +302,64 @@ pub(crate) fn handle_message(
             }
         },
         FeMessage::Execute { portal, max_rows } => {
+            let Some(portal_snapshot) = st.portals.get(&portal).map(|p| {
+                (
+                    p.stmt.clone(),
+                    p.params.clone(),
+                    p.result_formats.clone(),
+                    p.result.is_none(),
+                )
+            }) else {
+                st.in_error = true;
+                pg.send(&error::error_response(&ExtendedState::unknown_portal(
+                    &portal,
+                )));
+                return Ok(Flow::Continue);
+            };
+            let (stmt_name, params, result_formats, first_execute) = portal_snapshot;
+            // Streaming path: unlimited Execute (`max_rows <= 0`) with no cached
+            // portal result streams rows directly with backpressure. Explicit
+            // max_rows > 0 (cursor/PortalSuspended resumes) keeps the bounded
+            // portal cache path below.
+            if first_execute && max_rows <= 0 {
+                let override_columns = st
+                    .prepared
+                    .get(&stmt_name)
+                    .map(|m| m.result_columns.clone());
+                let result = {
+                    let mut sink = PgExecuteSink {
+                        pg,
+                        columns: Vec::new(),
+                        formats: result_formats,
+                        override_columns,
+                        rows: 0,
+                        last_tag: String::new(),
+                    };
+                    let res = crate::cancel::run(cancel_reg, statement_timeout, || {
+                        sess.exec_prepared_stream(&stmt_name, &params, &mut sink)
+                    });
+                    match res {
+                        Ok(()) => Ok(sink.last_tag.clone()),
+                        Err(e) => Err(e),
+                    }
+                };
+                match result {
+                    Ok(tag) => {
+                        if let Some(p) = st.portals.get_mut(&portal) {
+                            p.result = Some(PortalResult::Command(tag));
+                        }
+                        return Ok(Flow::Continue);
+                    }
+                    Err(e) => {
+                        st.in_error = true;
+                        if e.state == "58030" && e.message.starts_with("sink:") {
+                            return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message));
+                        }
+                        pg.send(&error::error_response(&e));
+                        return Ok(Flow::Continue);
+                    }
+                }
+            }
             let Some(p) = st.portals.get_mut(&portal) else {
                 st.in_error = true;
                 pg.send(&error::error_response(&ExtendedState::unknown_portal(

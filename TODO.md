@@ -35,15 +35,12 @@
     GSSENC 仍回 `'N'`；TLS 与 SCRAM/OIDC 组合未做（见 ARCH-TODO SA3）。
   - 验收（剩余）：真实驱动 TLS 冒烟 + 证书轮换/多租户 SNI 方案。
 
-- [ ] **SQ3 PortalSuspended / 流式结果**
-  - 进度（2026-12-12）：wire 级 PortalSuspended 已落地——`BeMessage::PortalSuspended`
-    （`'s'`）+ Execute(max_rows) 缓存首轮 Output、跨 Execute 续发 DataRow；
-    `exec_prepared` 每个 portal 只调用一次。测试见
-    `crates/dendro-pgwire/tests/portal_suspend.rs`（4 例全绿）。
-    引擎仍全量返回 `RecordSet`，大结果集依旧整表物化；引擎侧流式、
-    背压与内存预算未做（见 ARCH-TODO SA2）。
-  - 现状：wire 层已支持挂起/续传，但无真正流式。
-  - 验收：JDBC `setFetchSize`/游标可用；大结果集不整表物化。
+- [x] **SQ3 PortalSuspended / 流式结果**
+  - 完成（2026-12-17）：`dendro-ir::wire::OutputSink` + `exec_stream`/
+    `exec_prepared_stream` 契约；PG/MySQL wire client/server 与 ProxySession
+    逐行流式转发并传播背压；Simple Query / MySQL COM_QUERY / 非游标 prepared
+    不再整表物化；`tests/streaming.rs` 验证增量到达与有界 prefetch 背压。
+  - 说明：显式 PG PortalSuspended 续传与 MySQL 服务端游标仍按协议缓存页。
 
 - [x] **SQ4 事务状态与 command tag 贯通（参考引擎）**
   - 完成：`MemorySession` 实现 I/T/E 状态（含 PG abort 态 25P02 直到 ROLLBACK）、

@@ -15,6 +15,9 @@
   事务快照、预编译、取消轮询；实现 `WireSession`，直接解释 IR 表达式 SSA），并提供
   认证抽象 `AuthProvider`/`StaticPasswordAuth`、后端连接池 `ConnectionPool` 与同方言
   代理会话 `ProxySession`；
+- **流式/背压**：`dendro_ir::wire::OutputSink` 与 `WireSession::{exec_stream,
+  exec_prepared_stream}` 按行推送结果；PG/MySQL wire 客户端与服务端、ProxySession
+  均按行转发并在下游阻塞时向上游传播背压（不再整表物化后再发送）；
 - **Proxy 模式**：`--pg-backend` / `--mysql-backend` 将对应监听代理到同方言上游
   数据库（使用会话连接池与上游认证），跨数据库类型的 SQL 改写/翻译暂不支持，
   proxy 会话对不匹配方言显式返回 `0A000`。部署与 Windows 说明见

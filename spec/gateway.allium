@@ -181,3 +181,41 @@ rule ForwardedStatementIsDialectPreserving {
     when: stmt: ForwardedStatement.created
     ensures: stmt.dialect_matches = true and stmt.raw_sql_executed_upstream = true
 }
+
+-- Streaming/backpressure (2026-12-17): OutputSink writes command/rows
+-- incrementally; row writes may block to propagate backpressure upstream.
+entity StreamSink {
+    streaming: Boolean
+    backpressure: Boolean
+    bounded_buffering: Boolean
+}
+
+entity RowDelivery {
+    before_completion: Boolean
+    row_count: Integer
+}
+
+rule StreamSinkSupportsBackpressure {
+    when: sink: StreamSink.created
+    ensures: sink.streaming = true and sink.backpressure = true and sink.bounded_buffering = true
+}
+
+rule RowDeliveryIsIncremental {
+    when: delivery: RowDelivery.created
+    ensures: delivery.before_completion = true and delivery.row_count >= 0
+}
+
+entity AuthFlowSupport {
+    dialect: Protocol
+    mechanism: String
+    rsa_public_key: Boolean
+    tls: Boolean
+}
+
+rule AuthFlowSupportIsExplicit {
+    when: flow: AuthFlowSupport.created
+    ensures: flow.dialect = pg or flow.dialect = mysql
+        and flow.mechanism != ""
+        and (flow.rsa_public_key = true or flow.rsa_public_key = false)
+        and (flow.tls = true or flow.tls = false)
+}

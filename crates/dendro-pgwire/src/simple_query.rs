@@ -10,7 +10,7 @@
 
 use std::io;
 
-use dendro_ir::wire::{ColType, ColumnMeta, Output, RecordSet};
+use dendro_ir::wire::{to_text, ColType, ColumnMeta, OutputSink, SqlError, SqlValue, WireResult};
 
 use crate::codec::{BeMessage, PgStream, RowField};
 use crate::error;
@@ -66,20 +66,6 @@ pub(crate) fn data_row(cols: &[ColumnMeta], row: &[Option<String>], formats: &[i
     BeMessage::DataRow(cells)
 }
 
-/// 发送 DataRow×N + CommandComplete("SELECT {n}")。
-///
-/// 注意：RowDescription 只随 Describe/简单查询发送——扩展协议 Execute
-/// 的行描述由 Describe 提供（PG 协议语义），这里不发。
-pub(crate) fn emit_rows(pg: &mut PgStream, rs: &RecordSet, formats: &[i16]) -> io::Result<()> {
-    let n = rs.total_rows();
-    for row in rs.text_rows() {
-        pg.send(&data_row(&rs.columns, &row, formats));
-    }
-    // 引擎 Output::Rows 不带 tag，SELECT 的 tag 由协议层生成
-    pg.send(&BeMessage::CommandComplete(format!("SELECT {n}")));
-    Ok(())
-}
-
 /// 语句级不支持检测（COPY/LISTEN/UNLISTEN/NOTIFY）。返回错误文案。
 ///
 /// 只做首关键字判断：这些语句在 v1 没有 wire 级实现，显式回 0A000 比让
@@ -100,17 +86,55 @@ pub(crate) fn unsupported_statement(sql: &str) -> Option<&'static str> {
     }
 }
 
-/// 简单查询语境下的完整 Output 发送（Rows 带 RowDescription，format=0）
-pub(crate) fn emit_output(pg: &mut PgStream, out: Output) -> io::Result<()> {
-    match out {
-        Output::Command { tag, .. } => {
-            pg.send(&BeMessage::CommandComplete(tag));
-            Ok(())
-        }
-        Output::Rows(rs) => {
-            pg.send(&row_description(&rs.columns, &[]));
-            emit_rows(pg, &rs, &[])
-        }
+/// Streaming simple-query sink: writes each row/command to the PG stream
+/// immediately. Flushing per row blocks on a slow client socket, propagating
+/// backpressure to the engine/upstream client.
+struct PgQuerySink<'a> {
+    pg: &'a mut PgStream,
+    columns: Vec<ColumnMeta>,
+    rows: usize,
+}
+
+impl<'a> PgQuerySink<'a> {
+    fn sink_err(e: io::Error) -> SqlError {
+        SqlError::io(format!("sink: {e}"))
+    }
+}
+
+impl OutputSink for PgQuerySink<'_> {
+    fn command(&mut self, tag: &str, _affected: u64) -> WireResult<()> {
+        self.pg.send(&BeMessage::CommandComplete(tag.to_string()));
+        self.pg.flush().map_err(Self::sink_err)
+    }
+
+    fn begin_rows(&mut self, columns: &[ColumnMeta]) -> WireResult<()> {
+        self.columns = columns.to_vec();
+        self.rows = 0;
+        self.pg.send(&row_description(&self.columns, &[]));
+        self.pg.flush().map_err(Self::sink_err)
+    }
+
+    fn row(&mut self, row: &[SqlValue]) -> WireResult<()> {
+        let text_row: Vec<Option<String>> = row
+            .iter()
+            .map(|v| {
+                if v.is_null() {
+                    None
+                } else {
+                    Some(to_text(v.clone()))
+                }
+            })
+            .collect();
+        self.pg
+            .send(&data_row(&self.columns, &text_row, &[]));
+        self.rows += 1;
+        self.pg.flush().map_err(Self::sink_err)
+    }
+
+    fn end_rows(&mut self) -> WireResult<()> {
+        self.pg
+            .send(&BeMessage::CommandComplete(format!("SELECT {}", self.rows)));
+        self.pg.flush().map_err(Self::sink_err)
     }
 }
 
@@ -135,18 +159,28 @@ pub(crate) fn handle_query(
         pg.send(&BeMessage::ReadyForQuery(sess.txn_status()));
         return pg.flush();
     }
-    match crate::cancel::run(cancel_reg, statement_timeout, || sess.exec(sql)) {
-        Ok(outs) => {
-            if outs.is_empty() {
-                // 空串/纯注释（SPEC 10 §1：exec 空 Vec）
-                pg.send(&BeMessage::EmptyQueryResponse);
-            }
-            for out in outs {
-                emit_output(pg, out)?;
-            }
+    let result = {
+        let mut sink = PgQuerySink {
+            pg,
+            columns: Vec::new(),
+            rows: 0,
+        };
+        crate::cancel::run(cancel_reg, statement_timeout, || {
+            sess.exec_stream(sql, &mut sink)
+        })
+    };
+    match result {
+        Ok(0) => {
+            // 空串/纯注释（SPEC 10 §1：exec_stream 返回 0）
+            pg.send(&BeMessage::EmptyQueryResponse);
         }
+        Ok(_) => {}
         Err(e) => {
             // ErrorResponse 后连接保持，最后仍 ReadyForQuery（SPEC 10 §5）
+            // sink 写失败（客户端断开/背压阻塞后被关闭）用 58030 sink 前缀区分。
+            if e.state == "58030" && e.message.starts_with("sink:") {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message));
+            }
             pg.send(&error::error_response(&e));
         }
     }

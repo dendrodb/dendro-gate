@@ -13,8 +13,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dendro_ir::wire::{
-    ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlError, SqlValue, WireResult,
-    WireSession,
+    ColType, ColumnMeta, Output, OutputSink, PrepareMeta, RecordSet, SqlError, SqlValue,
+    WireResult, WireSession,
 };
 
 use crate::codec::{PgStream, RowField};
@@ -397,6 +397,167 @@ impl PgClient {
         }
     }
 
+    /// Streaming Simple Query: rows are decoded and pushed to `sink` as they
+    /// arrive (no full RecordSet buffering); sink writes apply backpressure.
+    pub fn simple_query_stream(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<usize> {
+        let mut body = sql.as_bytes().to_vec();
+        body.push(0);
+        self.send_frontend(b'Q', &body)?;
+        let mut outputs = 0usize;
+        let mut active: Option<(Vec<ColumnMeta>, Vec<i16>)> = None;
+        let mut pending_error: Option<SqlError> = None;
+        loop {
+            let msg = self
+                .read_backend()?
+                .ok_or_else(|| SqlError::io("upstream closed during query"))?;
+            match msg {
+                BackendMessage::RowDescription(fields) => {
+                    let (columns, formats) = fields_to_columns(&fields);
+                    sink.begin_rows(&columns)?;
+                    outputs += 1;
+                    active = Some((columns, formats));
+                }
+                BackendMessage::DataRow(cells) => {
+                    let Some((columns, formats)) = active.as_ref() else {
+                        return Err(SqlError::new(
+                            "08P01",
+                            "upstream sent DataRow without RowDescription",
+                        ));
+                    };
+                    let row = decode_data_row(columns, formats, &cells)?;
+                    sink.row(&row)?;
+                }
+                BackendMessage::CommandComplete(tag) => {
+                    if active.take().is_some() {
+                        sink.end_rows()?;
+                    } else {
+                        sink.command(&tag, parse_affected(&tag))?;
+                        outputs += 1;
+                    }
+                }
+                BackendMessage::EmptyQueryResponse => {}
+                BackendMessage::ErrorResponse(err) => {
+                    active = None;
+                    if pending_error.is_none() {
+                        pending_error = Some(err);
+                    }
+                }
+                BackendMessage::ReadyForQuery(status) => {
+                    self.txn_status = status;
+                    break;
+                }
+                BackendMessage::ParameterStatus
+                | BackendMessage::Notice
+                | BackendMessage::Notification
+                | BackendMessage::ParseComplete
+                | BackendMessage::BindComplete
+                | BackendMessage::CloseComplete
+                | BackendMessage::NoData
+                | BackendMessage::PortalSuspended
+                | BackendMessage::ParameterDescription(_)
+                | BackendMessage::Other
+                | BackendMessage::BackendKeyData { .. }
+                | BackendMessage::Auth(_) => {}
+            }
+        }
+        match pending_error {
+            Some(err) => Err(err),
+            None => Ok(outputs),
+        }
+    }
+
+    /// Streaming extended Execute: rows are decoded and pushed incrementally.
+    pub fn execute_prepared_stream(
+        &mut self,
+        name: &str,
+        params: &[SqlValue],
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<()> {
+        let meta = self.prepared.get(name).cloned().ok_or_else(|| {
+            SqlError::new(
+                "26000",
+                format!("prepared statement \"{name}\" does not exist"),
+            )
+        })?;
+        let mut bind = Vec::new();
+        push_cstr(&mut bind, "");
+        push_cstr(&mut bind, name);
+        bind.extend_from_slice(&0i16.to_be_bytes());
+        bind.extend_from_slice(&(params.len() as i16).to_be_bytes());
+        for value in params {
+            if value.is_null() {
+                bind.extend_from_slice(&(-1i32).to_be_bytes());
+            } else {
+                let text = value_to_pg_text(value);
+                bind.extend_from_slice(&(text.len() as i32).to_be_bytes());
+                bind.extend_from_slice(&text);
+            }
+        }
+        bind.extend_from_slice(&0i16.to_be_bytes());
+        let mut execute = Vec::new();
+        push_cstr(&mut execute, "");
+        execute.extend_from_slice(&0i32.to_be_bytes());
+        self.send_messages(&[(b'B', bind), (b'E', execute), (b'S', Vec::new())])?;
+
+        let mut started_rows = false;
+        let mut pending_error: Option<SqlError> = None;
+        loop {
+            let msg = self
+                .read_backend()?
+                .ok_or_else(|| SqlError::io("upstream closed during Execute"))?;
+            match msg {
+                BackendMessage::BindComplete => {
+                    if !meta.result_columns.is_empty() && !started_rows {
+                        sink.begin_rows(&meta.result_columns)?;
+                        started_rows = true;
+                    }
+                }
+                BackendMessage::DataRow(cells) => {
+                    if !started_rows {
+                        sink.begin_rows(&meta.result_columns)?;
+                        started_rows = true;
+                    }
+                    let formats = vec![0i16; meta.result_columns.len()];
+                    let row = decode_data_row(&meta.result_columns, &formats, &cells)?;
+                    sink.row(&row)?;
+                }
+                BackendMessage::CommandComplete(tag) => {
+                    if started_rows {
+                        sink.end_rows()?;
+                    } else {
+                        sink.command(&tag, parse_affected(&tag))?;
+                    }
+                }
+                BackendMessage::EmptyQueryResponse => {
+                    if started_rows {
+                        sink.end_rows()?;
+                    } else {
+                        sink.command("", 0)?;
+                    }
+                }
+                BackendMessage::PortalSuspended => {}
+                BackendMessage::ErrorResponse(err) => {
+                    if pending_error.is_none() {
+                        pending_error = Some(err);
+                    }
+                }
+                BackendMessage::ReadyForQuery(status) => {
+                    self.txn_status = status;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        match pending_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+
     /// Extended protocol Parse + Describe(statement) + Sync.
     pub fn prepare_statement(
         &mut self,
@@ -582,12 +743,25 @@ impl WireSession for PgClient {
         self.simple_query(sql)
     }
 
+    fn exec_stream(&mut self, sql: &str, sink: &mut dyn OutputSink) -> WireResult<usize> {
+        self.simple_query_stream(sql, sink)
+    }
+
     fn prepare(&mut self, name: &str, sql: &str, hint: &[ColType]) -> WireResult<PrepareMeta> {
         self.prepare_statement(name, sql, hint)
     }
 
     fn exec_prepared(&mut self, name: &str, params: &[SqlValue]) -> WireResult<Output> {
         self.execute_prepared(name, params)
+    }
+
+    fn exec_prepared_stream(
+        &mut self,
+        name: &str,
+        params: &[SqlValue],
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<()> {
+        self.execute_prepared_stream(name, params, sink)
     }
 
     fn close_prepared(&mut self, name: &str) {

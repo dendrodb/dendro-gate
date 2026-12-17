@@ -47,8 +47,8 @@ CTE（含递归）、子查询（标量/EXISTS/IN/FROM 派生表）、集合运�
 `dendro-pgwire::client` 与 `dendro-mywire::client` 提供上游 wire client 语义：
 PG 支持 startup/cleartext/MD5/SCRAM-SHA-256、Simple Query、扩展协议
 Parse/Bind/Execute/Close、CancelRequest；MySQL 支持 v10 握手、native password
-（含 AuthSwitch）、caching_sha2_password fast-auth（full-auth 支持 TLS 通道）、
-COM_QUERY、服务端 prepared（COM_STMT_PREPARE/EXECUTE/CLOSE）、
+（含 AuthSwitch）、caching_sha2_password fast-auth 与明文 RSA 公钥 full-auth
+（TLS 通道也可 full-auth）、COM_QUERY、服务端 prepared（COM_STMT_PREPARE/EXECUTE/CLOSE）、
 COM_RESET_CONNECTION 与 `KILL QUERY` 取消。两端均可选 TLS（rustls client config，
 CLI 通过 `--pg-backend-tls-ca` / `--mysql-backend-tls-ca` 提供根证书）。
 
@@ -65,8 +65,13 @@ CLI 通过 `--pg-backend-tls-ca` / `--mysql-backend-tls-ca` 提供根证书）�
 watcher 向上游发送 CancelRequest；MySQL 前端连接注册连接 id，`KILL QUERY <id>`
 在 mywire 服务端拦截并置位目标会话令牌，再由 ProxySession 向上游发 `KILL QUERY`。
 
-结果集转发与既有 `WireSession` 契约一致：先整表物化（`RecordSet`）再编码回前端，
-流式/背压仍按 ARCH-TODO SA2 跟踪。
+**流式/背压**：`dendro_ir::wire::OutputSink` 定义增量输出接口
+（`command`/`begin_rows`/`row`/`end_rows`），`WireSession::{exec_stream,
+exec_prepared_stream}` 默认兼容物化实现，PG/MySQL 客户端、wire 服务端与
+`ProxySession` 覆盖为逐行转发。下游 socket 写阻塞时上游客户端停止读 socket，
+自然把背压传回上游数据库；Simple Query / MySQL COM_QUERY / 非游标 prepared
+均为有界内存逐行 flush。显式 PG `max_rows>0` Portal 续传与 MySQL
+`CURSOR_TYPE_READ_ONLY` 服务端游标仍按协议语义缓存页以支持多次 FETCH。
 
 CLI/配置：
 
@@ -167,4 +172,4 @@ gateway 只做服务端装配与 wire 协议组合。
 - 大结果集流式/背压、真正的分布式取消、mTLS/SNI/证书热轮换（ADR-003 v1 范围外）；
 - 服务端认证仅 trust / PG cleartext / MySQL native password（且提供 `AuthProvider`
   适配钩子）；上游客户端支持 PG cleartext/MD5/SCRAM-SHA-256 与 MySQL
-  native/caching_sha2 fast-auth（TLS 下支持 full-auth）；OIDC 未接。
+  native/caching_sha2（fast-auth + 明文 RSA full-auth + TLS full-auth）；OIDC 未接。

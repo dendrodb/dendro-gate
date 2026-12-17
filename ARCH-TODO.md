@@ -15,14 +15,12 @@
   - 验收：gate workspace 全量测试 + psql CRUD/\bind 冒烟 + Windows CI；版本矩阵
     仍按 SQ11 跟踪。
 
-- [ ] **SA2 流式执行与背压**
-  - 现状：扩展协议支持 wire 级 PortalSuspended（2026-12-12）：首次 Execute
-    缓存 Output，后续按 max_rows 续发 DataRow；但 `WireSession` 仍返回完整
-    `RecordSet`，结果集整表物化。MySQL 服务端游标（TODO SQ21）同样在
-    wire 层缓存全部 binary row 包后按 FETCH 分页。引擎侧流式、背压与
-    内存预算未做。
-  - 方向：DataRow 流式 + PortalSuspended + 背压；定义内存预算。
-  - 验收：大结果集/慢客户端测试。
+- [x] **SA2 流式执行与背压**（2026-12-17）
+  - `dendro-ir::wire::OutputSink` + `WireSession::{exec_stream,exec_prepared_stream}`
+    默认兼容旧实现；PG/MySQL 客户端与服务端、`ProxySession` 覆盖为逐行
+    读写并 flush，下游阻塞通过 socket 写回压传回上游（有界 prefetch）。
+  - `tests/streaming.rs`：PG/MySQL 增量流式到达、PG 背压有界预取测试；
+    既有 PortalSuspended/游标协议语义保持。
 
 - [ ] **SA3 TLS 终止与身份边界**
   - 现状（2026-12-12）：wire 层可选 TLS 已落地（rustls + ring，PG/MySQL 共用

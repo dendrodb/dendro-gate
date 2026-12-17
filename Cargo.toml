@@ -38,5 +38,5 @@ authors = ["dendro contributors"]
 
 [workspace.dependencies]
 thiserror = "2"
-dendro-ir = { git = "https://github.com/dendrodb/dendro-ir.git", rev = "aa27c9594b703881e0ec47bde919abdca670f2c1" }
-dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "1c5d1de4a729aaed56266c7c90493c7bcc0c83c3" }
+dendro-ir = { git = "https://github.com/dendrodb/dendro-ir.git", rev = "0bd82f4408ad4aab402754e83500e04f6c924e1d" }
+dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "a3983874e127cadfe99ef4cdb931b37790ed2877" }

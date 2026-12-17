@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dendro_ir::wire::{
-    ColType, Output, PrepareMeta, SqlDialect, SqlError, SqlValue, WireResult, WireSession,
+    ColType, Output, OutputSink, PrepareMeta, SqlDialect, SqlError, SqlValue, WireResult,
+    WireSession,
 };
 
 use crate::pool::{ConnectionPool, PooledConnection};
@@ -125,6 +126,10 @@ impl WireSession for ProxySession {
         self.run_forwarded(|session| session.exec(sql))
     }
 
+    fn exec_stream(&mut self, sql: &str, sink: &mut dyn OutputSink) -> WireResult<usize> {
+        self.run_forwarded(|session| session.exec_stream(sql, sink))
+    }
+
     fn set_dialect(&mut self, dialect: SqlDialect) {
         self.frontend_dialect = Some(dialect);
     }
@@ -143,6 +148,15 @@ impl WireSession for ProxySession {
 
     fn exec_prepared(&mut self, name: &str, params: &[SqlValue]) -> WireResult<Output> {
         self.run_forwarded(|session| session.exec_prepared(name, params))
+    }
+
+    fn exec_prepared_stream(
+        &mut self,
+        name: &str,
+        params: &[SqlValue],
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<()> {
+        self.run_forwarded(|session| session.exec_prepared_stream(name, params, sink))
     }
 
     fn close_prepared(&mut self, name: &str) {

@@ -13,9 +13,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dendro_ir::wire::{
-    days_from_civil, ColType, ColumnMeta, Output, PrepareMeta, RecordSet, SqlError, SqlValue,
-    WireResult, WireSession,
+    days_from_civil, ColType, ColumnMeta, Output, OutputSink, PrepareMeta, RecordSet, SqlError,
+    SqlValue, WireResult, WireSession,
 };
+
+use rsa::pkcs1::DecodeRsaPublicKey;
+use rsa::pkcs8::DecodePublicKey;
+use rsa::Oaep;
+use sha1::Sha1;
 
 use crate::auth::{self, CACHING_SHA2, NATIVE};
 use crate::codec::{
@@ -293,25 +298,68 @@ impl MyClient {
                                 }
                             }
                             [AUTH_MORE_DATA, 0x04] => {
-                                // Full authentication: allowed over TLS by sending the
-                                // cleartext password; plaintext full auth (RSA public-key
-                                // exchange) is intentionally unsupported.
-                                if !tls_active {
-                                    return Err(SqlError::not_supported(
-                                        "upstream MySQL requires caching_sha2_password full auth; use TLS or mysql_native_password",
-                                    ));
+                                // Full authentication: over TLS send cleartext
+                                // password; over plaintext request the server's
+                                // RSA public key and send the OAEP-encrypted
+                                // password (XORed with the scramble).
+                                if tls_active {
+                                    let mut body = password.as_bytes().to_vec();
+                                    body.push(0);
+                                    io.write_packet(&body)
+                                        .and_then(|_| io.flush())
+                                        .map_err(|e| {
+                                            SqlError::io(format!(
+                                                "send caching_sha2 full auth: {e}"
+                                            ))
+                                        })?;
+                                } else {
+                                    // Request public key: AuthMoreData 0x02.
+                                    io.write_packet(&[0x02])
+                                        .and_then(|_| io.flush())
+                                        .map_err(|e| {
+                                            SqlError::io(format!(
+                                                "request caching_sha2 public key: {e}"
+                                            ))
+                                        })?;
+                                    let key_pkt = read_packet(&mut io, config.max_allowed_packet)?
+                                        .ok_or_else(|| {
+                                            SqlError::io(
+                                                "upstream closed waiting for caching_sha2 public key",
+                                            )
+                                        })?;
+                                    if key_pkt.payload.first() == Some(&ERR_HEADER) {
+                                        return Err(parse_err_packet(&key_pkt.payload));
+                                    }
+                                    if key_pkt.payload.first() != Some(&AUTH_MORE_DATA) {
+                                        return Err(proto_err(
+                                            "unexpected response to caching_sha2 public key request",
+                                        ));
+                                    }
+                                    let pem = std::str::from_utf8(&key_pkt.payload[1..])
+                                        .map_err(|_| proto_err("caching_sha2 public key is not UTF-8"))?;
+                                    let encrypted =
+                                        encrypt_caching_sha2_password(pem, password, &scramble)?;
+                                    io.write_packet(&encrypted)
+                                        .and_then(|_| io.flush())
+                                        .map_err(|e| {
+                                            SqlError::io(format!(
+                                                "send caching_sha2 encrypted password: {e}"
+                                            ))
+                                        })?;
                                 }
-                                let mut body = password.as_bytes().to_vec();
-                                body.push(0);
-                                io.write_packet(&body)
-                                    .and_then(|_| io.flush())
-                                    .map_err(|e| {
-                                        SqlError::io(format!("send caching_sha2 full auth: {e}"))
-                                    })?;
-                                let ok_pkt = read_packet(&mut io, config.max_allowed_packet)?
+                                // Server may send AuthMoreData(0x03) before OK.
+                                let mut ok_pkt = read_packet(&mut io, config.max_allowed_packet)?
                                     .ok_or_else(|| {
                                         SqlError::io("upstream closed during caching_sha2 full auth")
                                     })?;
+                                if ok_pkt.payload.as_slice() == [AUTH_MORE_DATA, 0x03] {
+                                    ok_pkt = read_packet(&mut io, config.max_allowed_packet)?
+                                        .ok_or_else(|| {
+                                            SqlError::io(
+                                                "upstream closed after caching_sha2 full auth",
+                                            )
+                                        })?;
+                                }
                                 match ok_pkt.payload.first().copied() {
                                     Some(0x00) => {
                                         let (_, status, _) = parse_ok(&ok_pkt.payload)?;
@@ -496,6 +544,160 @@ impl MyClient {
     fn update_status(&mut self, status: u16) {
         self.status_flags = status;
     }
+    /// Streaming COM_QUERY: row packets are decoded and pushed to `sink` as
+    /// they arrive; no full RecordSet is buffered.
+    pub fn simple_query_stream(
+        &mut self,
+        sql: &str,
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<usize> {
+        self.send_command(COM_QUERY, sql.as_bytes())?;
+        let first = self
+            .read_packet()?
+            .ok_or_else(|| SqlError::io("upstream closed during query"))?;
+        let mut outputs = 0usize;
+        let mut current = first.payload;
+        loop {
+            let status_flags;
+            match current.first().copied() {
+                Some(ERR_HEADER) => return Err(parse_err_packet(&current)),
+                Some(0x00) if current.len() >= 7 => {
+                    let (affected, status, tag) = parse_ok(&current)?;
+                    sink.command(&tag, affected)?;
+                    outputs += 1;
+                    status_flags = status;
+                }
+                Some(0xFB) => {
+                    return Err(SqlError::not_supported(
+                        "LOAD DATA LOCAL INFILE is not supported by the gateway client",
+                    ))
+                }
+                Some(_) => {
+                    let mut r = Reader::new(&current);
+                    let col_count = r
+                        .lenenc_int()
+                        .map_err(|_| proto_err("invalid result set column count"))?
+                        as usize;
+                    let columns = self.read_column_defs(col_count)?;
+                    let eof = self
+                        .read_packet()?
+                        .ok_or_else(|| SqlError::io("upstream closed after column definitions"))?;
+                    if eof.payload.first() == Some(&ERR_HEADER) {
+                        return Err(parse_err_packet(&eof.payload));
+                    }
+                    if !is_eof(&eof.payload) && !is_ok(&eof.payload) {
+                        return Err(proto_err("expected EOF after column definitions"));
+                    }
+                    sink.begin_rows(&columns)?;
+                    outputs += 1;
+                    let final_status = loop {
+                        let pkt = self
+                            .read_packet()?
+                            .ok_or_else(|| SqlError::io("upstream closed during rows"))?;
+                        if pkt.payload.first() == Some(&ERR_HEADER) {
+                            return Err(parse_err_packet(&pkt.payload));
+                        }
+                        if is_eof(&pkt.payload) {
+                            break parse_eof_status(&pkt.payload);
+                        }
+                        if is_ok(&pkt.payload) && pkt.payload.len() >= 7 {
+                            let (_, status, _) = parse_ok(&pkt.payload)?;
+                            break status;
+                        }
+                        let row = decode_text_row(&columns, &pkt.payload)?;
+                        sink.row(&row)?;
+                    };
+                    sink.end_rows()?;
+                    status_flags = final_status;
+                }
+                None => return Err(SqlError::io("upstream closed with empty packet")),
+            }
+            if status_flags & SERVER_MORE_RESULTS_EXISTS == 0 {
+                self.update_status(status_flags);
+                break;
+            }
+            current = self
+                .read_packet()?
+                .ok_or_else(|| SqlError::io("upstream closed before next result set"))?
+                .payload;
+        }
+        Ok(outputs)
+    }
+
+    /// Streaming COM_STMT_EXECUTE: binary rows pushed incrementally.
+    pub fn execute_prepared_stream(
+        &mut self,
+        name: &str,
+        params: &[SqlValue],
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<()> {
+        let stmt_id = {
+            let info = self.prepared.get(name).ok_or_else(|| {
+                SqlError::new(
+                    "26000",
+                    format!("prepared statement \"{name}\" does not exist"),
+                )
+            })?;
+            info.id
+        };
+        let body = encode_execute_payload(stmt_id, params);
+        self.send_command(COM_STMT_EXECUTE, &body)?;
+        let first = self
+            .read_packet()?
+            .ok_or_else(|| SqlError::io("upstream closed during COM_STMT_EXECUTE"))?;
+        match first.payload.first().copied() {
+            Some(ERR_HEADER) => Err(parse_err_packet(&first.payload)),
+            Some(0x00) if first.payload.len() >= 7 => {
+                let (affected, status, tag) = parse_ok(&first.payload)?;
+                self.update_status(status);
+                sink.command(&tag, affected)?;
+                Ok(())
+            }
+            Some(0xFB) => Err(SqlError::not_supported(
+                "LOAD DATA LOCAL INFILE is not supported by the gateway client",
+            )),
+            Some(_) => {
+                let mut r = Reader::new(&first.payload);
+                let col_count = r
+                    .lenenc_int()
+                    .map_err(|_| proto_err("invalid binary result set column count"))?
+                    as usize;
+                let columns = self.read_column_defs(col_count)?;
+                let eof = self
+                    .read_packet()?
+                    .ok_or_else(|| SqlError::io("upstream closed after result metadata"))?;
+                if eof.payload.first() == Some(&ERR_HEADER) {
+                    return Err(parse_err_packet(&eof.payload));
+                }
+                if !is_eof(&eof.payload) && !is_ok(&eof.payload) {
+                    return Err(proto_err("expected EOF after binary result metadata"));
+                }
+                sink.begin_rows(&columns)?;
+                let status_flags = loop {
+                    let pkt = self
+                        .read_packet()?
+                        .ok_or_else(|| SqlError::io("upstream closed during binary rows"))?;
+                    if pkt.payload.first() == Some(&ERR_HEADER) {
+                        return Err(parse_err_packet(&pkt.payload));
+                    }
+                    if is_eof(&pkt.payload) {
+                        break parse_eof_status(&pkt.payload);
+                    }
+                    if is_ok(&pkt.payload) && pkt.payload.len() >= 7 {
+                        let (_, status, _) = parse_ok(&pkt.payload)?;
+                        break status;
+                    }
+                    let row = decode_binary_row(&columns, &pkt.payload, self.legacy_bitmap)?;
+                    sink.row(&row)?;
+                };
+                sink.end_rows()?;
+                self.update_status(status_flags);
+                Ok(())
+            }
+            None => Err(SqlError::io("upstream closed with empty execute packet")),
+        }
+    }
+
 
     /// COM_STMT_PREPARE.
     pub fn prepare_statement(
@@ -593,28 +795,7 @@ impl MyClient {
             })?;
             info.id
         };
-        let mut body = Vec::new();
-        body.extend_from_slice(&stmt_id.to_le_bytes());
-        body.push(0); // flags
-        body.extend_from_slice(&1u32.to_le_bytes()); // iteration count
-        if !params.is_empty() {
-            let bitmap_len = params.len().div_ceil(8);
-            let mut bitmap = vec![0u8; bitmap_len];
-            let mut types = Vec::with_capacity(params.len() * 2);
-            let mut values = Vec::new();
-            for (i, value) in params.iter().enumerate() {
-                let ty = encode_binary_param(value, &mut values);
-                if matches!(value, SqlValue::Null) {
-                    bitmap[i / 8] |= 1 << (i % 8);
-                }
-                types.push(ty);
-                types.push(0); // unsigned flag
-            }
-            body.extend_from_slice(&bitmap);
-            body.push(1); // new_params_bound_flag
-            body.extend_from_slice(&types);
-            body.extend_from_slice(&values);
-        }
+        let body = encode_execute_payload(stmt_id, params);
         self.send_command(COM_STMT_EXECUTE, &body)?;
         let first = self
             .read_packet()?
@@ -714,12 +895,25 @@ impl WireSession for MyClient {
         self.simple_query(sql)
     }
 
+    fn exec_stream(&mut self, sql: &str, sink: &mut dyn OutputSink) -> WireResult<usize> {
+        self.simple_query_stream(sql, sink)
+    }
+
     fn prepare(&mut self, name: &str, sql: &str, hint: &[ColType]) -> WireResult<PrepareMeta> {
         self.prepare_statement(name, sql, hint)
     }
 
     fn exec_prepared(&mut self, name: &str, params: &[SqlValue]) -> WireResult<Output> {
         self.execute_prepared(name, params)
+    }
+
+    fn exec_prepared_stream(
+        &mut self,
+        name: &str,
+        params: &[SqlValue],
+        sink: &mut dyn OutputSink,
+    ) -> WireResult<()> {
+        self.execute_prepared_stream(name, params, sink)
     }
 
     fn close_prepared(&mut self, name: &str) {
@@ -1149,6 +1343,58 @@ fn read_binary_datetime(r: &mut Reader<'_>) -> WireResult<SqlValue> {
     ))
 }
 
+fn encrypt_caching_sha2_password(
+    public_key_pem: &str,
+    password: &str,
+    scramble: &[u8],
+) -> WireResult<Vec<u8>> {
+    let public_key = rsa::RsaPublicKey::from_public_key_pem(public_key_pem)
+        .or_else(|_| rsa::RsaPublicKey::from_pkcs1_pem(public_key_pem))
+        .map_err(|e| {
+            SqlError::new(
+                "08P01",
+                format!("invalid caching_sha2 RSA public key: {e}"),
+            )
+        })?;
+    let mut plain = password.as_bytes().to_vec();
+    plain.push(0);
+    for (i, b) in plain.iter_mut().enumerate() {
+        *b ^= scramble[i % scramble.len()];
+    }
+    let mut rng = rand_core::OsRng;
+    public_key
+        .encrypt(&mut rng, Oaep::new::<Sha1>(), &plain)
+        .map_err(|e| {
+            SqlError::new("08P01", format!("caching_sha2 RSA encrypt failed: {e}"))
+        })
+}
+
+fn encode_execute_payload(stmt_id: u32, params: &[SqlValue]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend_from_slice(&stmt_id.to_le_bytes());
+    body.push(0); // flags
+    body.extend_from_slice(&1u32.to_le_bytes()); // iteration count
+    if !params.is_empty() {
+        let bitmap_len = params.len().div_ceil(8);
+        let mut bitmap = vec![0u8; bitmap_len];
+        let mut types = Vec::with_capacity(params.len() * 2);
+        let mut values = Vec::new();
+        for (i, value) in params.iter().enumerate() {
+            let ty = encode_binary_param(value, &mut values);
+            if matches!(value, SqlValue::Null) {
+                bitmap[i / 8] |= 1 << (i % 8);
+            }
+            types.push(ty);
+            types.push(0); // unsigned flag
+        }
+        body.extend_from_slice(&bitmap);
+        body.push(1); // new_params_bound_flag
+        body.extend_from_slice(&types);
+        body.extend_from_slice(&values);
+    }
+    body
+}
+
 fn encode_binary_param(value: &SqlValue, out: &mut Vec<u8>) -> u8 {
     match value {
         SqlValue::Null => MYSQL_TYPE_NULL,
@@ -1379,5 +1625,24 @@ mod tests {
         }];
         let row = decode_text_row(&columns, &[NULL_CELL]).unwrap();
         assert_eq!(row, vec![SqlValue::Null]);
+    }
+
+    #[test]
+    fn caching_sha2_rsa_full_auth_roundtrip() {
+        use rsa::pkcs8::DecodePrivateKey;
+        const PUBLIC_PEM: &str = "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAibS7wOWjMqUdZY/eguD8\nT1ALW0+STiBwRoU1siTEPc5xA5Kexakevdwiip6voRurHqcTfYNNaPdt2iLAMe89\nW835q05YuBXUnavUVbknqDg54KSwnIb1TA5glTaw8KhSNm/RcJhY/nIUSg4na6rV\nqAR8bPRuDOVMddRZnKjPHqRu0WzdvljOrxfe6vBWSnqFBFnHGIVMuPRcl8CrT1o+\nS78eq1ta84oPrt2eB3Fu0UoDoZhgujd1tcp8069cGilOjKEGii6EDNUoXjhH/M1x\nE4AsvkVczD6EX7txvY1oQleRMc+WXUDEChoJICyGzGSCsWLyHLsyJoSyuI7oPqh1\nuQIDAQAB\n-----END PUBLIC KEY-----\n";
+        const PRIVATE_PEM: &str = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCJtLvA5aMypR1l\nj96C4PxPUAtbT5JOIHBGhTWyJMQ9znEDkp7FqR693CKKnq+hG6sepxN9g01o923a\nIsAx7z1bzfmrTli4FdSdq9RVuSeoODngpLCchvVMDmCVNrDwqFI2b9FwmFj+chRK\nDidrqtWoBHxs9G4M5Ux11FmcqM8epG7RbN2+WM6vF97q8FZKeoUEWccYhUy49FyX\nwKtPWj5Lvx6rW1rzig+u3Z4HcW7RSgOhmGC6N3W1ynzTr1waKU6MoQaKLoQM1She\nOEf8zXETgCy+RVzMPoRfu3G9jWhCV5Exz5ZdQMQKGgkgLIbMZIKxYvIcuzImhLK4\njug+qHW5AgMBAAECggEAQFs/jhCkW0RwfykkOC12rYh+rj97ZFjjsAmMhUOKlUoY\nZi+NVVpLHDc3y2oLMbOxHwO9Z6DIOkC8zcAE67FgDzotr2JPs0S8l62Y8DE2t/cD\nEZpWUej+1fs4JzQmsGox9e//RWxl1xCwq8V+peJytPHXxsHbdtppB/5knQMFvU8z\nVP635ZD5A6mLV3UEdpxTN05TOI6a5yzuUuS1i5EzUk4bKfcRqUHEQPvjscgxgS9+\nuu+NElqKLi9urD4SCNpIcApPqc9zCgcNNWFzgv4tzUI2p13D9ec2Uv2uCwfjbK5f\nMGEoUBkNbKkhj5M0WyW9UMyzwRI24OrESk9+BSmVgwKBgQC/hq3X+Tf134+8zKuo\nG8JY330IBK7pwXv/8ZK4LBdEcFOiPBjiBe9tCy+H6ik2UIA+1jl4EeaGYQFy4Xcv\nVx87zjx+CP6yBqCEAaJjyupGot9I9sQgn/MhNIcPmJwt44zeLadWiOKThKjHWWyV\nU06ajc+DBQ+v1UayVkphb4QYOwKBgQC4D/MmR/o7MbpZd2bP2Bz8labtcy5kBYrp\nuqk63rOCCJNnvTGqxy+hBi44gLzUATdt7HrBEt6+lpr8d5GZ9WYx96T9fEI46PjT\nDA+eCmFvbNRcR3uGDd58ck/teWYJ7wtCYxMVrloF1G+BCK1hVRggT2O8vgc5bJSr\noGijxfa+mwKBgF+TFa1w8DwCE/hjKkX5lEJFRF979s0vgHF4W38MgY/lfda3prMj\nwxbnPhDVCTvRcC3rOUJxrFfikJaDbLZzA2MUx5sdYfv00qUNK7wgxkf5fvMqMTUW\nnH01eTCPN2Cu7Nzya08DgA2dZZwVQ9pAeDkoCyWWoP1dsKnN5dA5lfGBAoGAdOhc\njiIFg/eP3yeBu94OezgqcINKIemLU+1lc6jj52G/DpMSquAdFm+wh97tENM8+6rK\nRTvREsjh5B2l81307SPYPdDg1vjSomn0uXLqdDVxpLMaeAjzGaQZtEH5V7HnOuFm\ny8yUDUPjFtgGF95OlqcWOFmSiRy4SVJ3ZB5nHKUCgYEAuZMHIqGt4WD+NDZ9AbU5\nZX7h1v84ZtSKbtRY6pCEnbuMwA0k7H0gYeZvhW9TqSqxknZtWaBnCYDwNOD1Vv/N\ntUYRU46tQAdRGPb9Gc6h2sjTl8sis9Mls+3+Zad+M7aHSyDHoKiro5nTyv1K25qm\nJxDyQhUbIcbT86LK0U/+OGw=\n-----END PRIVATE KEY-----\n";
+        let scramble: [u8; 20] = std::array::from_fn(|i| (i * 3 + 7) as u8);
+        let encrypted =
+            encrypt_caching_sha2_password(PUBLIC_PEM, "s3cret", &scramble).unwrap();
+        let private = rsa::RsaPrivateKey::from_pkcs8_pem(PRIVATE_PEM).unwrap();
+        let decrypted = private
+            .decrypt(Oaep::new::<Sha1>(), &encrypted)
+            .unwrap();
+        let mut expected = b"s3cret\0".to_vec();
+        for (i, b) in expected.iter_mut().enumerate() {
+            *b ^= scramble[i % scramble.len()];
+        }
+        assert_eq!(decrypted, expected);
     }
 }

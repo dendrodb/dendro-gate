@@ -26,12 +26,12 @@ use crate::codec::{
 };
 use crate::column_def::column_def_bytes;
 use crate::prepared::{
-    encode_binary_rows, read_execute_params, LongDataError, ParamError, PreparedStmt,
-    PreparedTable, CURSOR_TYPE_READ_ONLY,
+    encode_binary_row, encode_binary_rows, read_execute_params, LongDataError, ParamError,
+    PreparedStmt, PreparedTable, CURSOR_TYPE_READ_ONLY,
 };
 use crate::MyConfig;
-use dendro_ir::wire::WireSession;
-use dendro_ir::wire::{ColType, ColumnMeta, Output, RecordSet};
+use dendro_ir::wire::{to_text, OutputSink, WireResult, WireSession};
+use dendro_ir::wire::{ColType, ColumnMeta, Output};
 use dendro_ir::wire::SqlError;
 use std::io::{self, Read, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -144,6 +144,210 @@ fn status(sess: &dyn WireSession, more: bool) -> u16 {
     s
 }
 
+enum PendingEnd {
+    Rows,
+    Command { affected: u64, tag: String },
+}
+
+fn sink_io<T>(result: io::Result<T>) -> WireResult<T> {
+    result.map_err(|e| dendro_ir::wire::SqlError::io(format!("sink: {e}")))
+}
+
+/// Streaming text result sink (COM_QUERY). Rows are written and flushed one
+/// at a time; the terminating EOF/OK is deferred until the next output begins
+/// or the stream finishes, so MULTI_RESULTS status flags stay correct.
+struct MyTextSink<'a, T: Read + Write> {
+    io: &'a mut WireIo<T>,
+    base_status: u16,
+    columns: Vec<ColumnMeta>,
+    pending: Option<PendingEnd>,
+}
+
+impl<'a, T: Read + Write> MyTextSink<'a, T> {
+    fn new(io: &'a mut WireIo<T>, base_status: u16) -> Self {
+        Self {
+            io,
+            base_status,
+            columns: Vec::new(),
+            pending: None,
+        }
+    }
+
+    fn flush_pending(&mut self, more: bool) -> WireResult<()> {
+        let Some(pending) = self.pending.take() else {
+            return Ok(());
+        };
+        let mut st = self.base_status;
+        if more {
+            st |= SERVER_MORE_RESULTS_EXISTS;
+        }
+        match pending {
+            PendingEnd::Rows => {
+                sink_io(self.io.write_packet(&eof_packet(st)))?;
+            }
+            PendingEnd::Command { affected, tag } => {
+                sink_io(self.io.write_packet(&ok_packet(affected, 0, st, Some(&tag))))?;
+            }
+        }
+        sink_io(self.io.flush())
+    }
+
+    fn finish(&mut self, final_status: u16) -> WireResult<()> {
+        let Some(pending) = self.pending.take() else {
+            return Ok(());
+        };
+        match pending {
+            PendingEnd::Rows => {
+                sink_io(self.io.write_packet(&eof_packet(final_status)))?;
+            }
+            PendingEnd::Command { affected, tag } => {
+                sink_io(self.io.write_packet(&ok_packet(
+                    affected,
+                    0,
+                    final_status,
+                    Some(&tag),
+                )))?;
+            }
+        }
+        sink_io(self.io.flush())
+    }
+}
+
+impl<T: Read + Write> OutputSink for MyTextSink<'_, T> {
+    fn command(&mut self, tag: &str, affected: u64) -> WireResult<()> {
+        self.flush_pending(true)?;
+        self.pending = Some(PendingEnd::Command {
+            affected,
+            tag: tag.to_string(),
+        });
+        Ok(())
+    }
+
+    fn begin_rows(&mut self, columns: &[ColumnMeta]) -> WireResult<()> {
+        self.flush_pending(true)?;
+        let mut buf = Vec::with_capacity(9);
+        write_lenenc_int(&mut buf, columns.len() as u64);
+        sink_io(self.io.write_packet(&buf))?;
+        for col in columns {
+            sink_io(self.io.write_packet(&column_def_bytes(col)))?;
+        }
+        sink_io(self.io.write_packet(&eof_packet(self.base_status)))?;
+        sink_io(self.io.flush())?;
+        self.columns = columns.to_vec();
+        self.pending = None;
+        Ok(())
+    }
+
+    fn row(&mut self, row: &[dendro_ir::wire::SqlValue]) -> WireResult<()> {
+        let mut buf = Vec::new();
+        for value in row {
+            if value.is_null() {
+                buf.push(NULL_CELL);
+            } else {
+                let text = to_text(value.clone());
+                write_lenenc_str(&mut buf, text.as_bytes());
+            }
+        }
+        sink_io(self.io.write_packet(&buf))?;
+        sink_io(self.io.flush())
+    }
+
+    fn end_rows(&mut self) -> WireResult<()> {
+        self.pending = Some(PendingEnd::Rows);
+        Ok(())
+    }
+}
+
+/// Streaming binary result sink (COM_STMT_EXECUTE non-cursor).
+struct MyBinarySink<'a, T: Read + Write> {
+    io: &'a mut WireIo<T>,
+    base_status: u16,
+    columns: Vec<ColumnMeta>,
+    pending: Option<PendingEnd>,
+}
+
+impl<'a, T: Read + Write> MyBinarySink<'a, T> {
+    fn new(io: &'a mut WireIo<T>, base_status: u16) -> Self {
+        Self {
+            io,
+            base_status,
+            columns: Vec::new(),
+            pending: None,
+        }
+    }
+
+    fn flush_pending(&mut self, more: bool) -> WireResult<()> {
+        let Some(pending) = self.pending.take() else {
+            return Ok(());
+        };
+        let mut st = self.base_status;
+        if more {
+            st |= SERVER_MORE_RESULTS_EXISTS;
+        }
+        match pending {
+            PendingEnd::Rows => sink_io(self.io.write_packet(&eof_packet(st)))?,
+            PendingEnd::Command { affected, tag } => {
+                sink_io(self.io.write_packet(&ok_packet(affected, 0, st, Some(&tag))))?
+            }
+        }
+        sink_io(self.io.flush())
+    }
+
+    fn finish(&mut self, final_status: u16) -> WireResult<()> {
+        let Some(pending) = self.pending.take() else {
+            return Ok(());
+        };
+        match pending {
+            PendingEnd::Rows => sink_io(self.io.write_packet(&eof_packet(final_status)))?,
+            PendingEnd::Command { affected, tag } => sink_io(self.io.write_packet(&ok_packet(
+                affected,
+                0,
+                final_status,
+                Some(&tag),
+            )))?,
+        }
+        sink_io(self.io.flush())
+    }
+}
+
+impl<T: Read + Write> OutputSink for MyBinarySink<'_, T> {
+    fn command(&mut self, tag: &str, affected: u64) -> WireResult<()> {
+        self.flush_pending(true)?;
+        self.pending = Some(PendingEnd::Command {
+            affected,
+            tag: tag.to_string(),
+        });
+        Ok(())
+    }
+
+    fn begin_rows(&mut self, columns: &[ColumnMeta]) -> WireResult<()> {
+        self.flush_pending(true)?;
+        let mut buf = Vec::with_capacity(9);
+        write_lenenc_int(&mut buf, columns.len() as u64);
+        sink_io(self.io.write_packet(&buf))?;
+        for col in columns {
+            sink_io(self.io.write_packet(&column_def_bytes(col)))?;
+        }
+        sink_io(self.io.write_packet(&eof_packet(self.base_status)))?;
+        sink_io(self.io.flush())?;
+        self.columns = columns.to_vec();
+        self.pending = None;
+        Ok(())
+    }
+
+    fn row(&mut self, row: &[dendro_ir::wire::SqlValue]) -> WireResult<()> {
+        let encoded = encode_binary_row(&self.columns, row)
+            .map_err(|msg| dendro_ir::wire::SqlError::new("0A000", msg))?;
+        sink_io(self.io.write_packet(&encoded))?;
+        sink_io(self.io.flush())
+    }
+
+    fn end_rows(&mut self) -> WireResult<()> {
+        self.pending = Some(PendingEnd::Rows);
+        Ok(())
+    }
+}
+
 fn com_query<T: Read + Write>(
     io: &mut WireIo<T>,
     sess: &mut dyn WireSession,
@@ -166,27 +370,25 @@ fn com_query<T: Read + Write>(
             }
         }
     }
-    match sess.exec(&sql) {
-        Ok(outs) => {
-            if outs.is_empty() {
-                // 空串/纯注释 → OK（affected 0）
-                io.write_packet(&ok_packet(0, 0, status(sess, false), None))?;
-                return Ok(());
-            }
-            let n = outs.len();
-            for (i, out) in outs.iter().enumerate() {
-                let more = i + 1 < n;
-                match out {
-                    Output::Rows(rs) => write_result_set(io, sess, rs, more)?,
-                    // tag 为 PG 口径（"INSERT 0 2"），OK 包只携带 affected 数值，
-                    // tag 作为 info 字段附带（客户端可用于回显）
-                    Output::Command { tag, affected } => {
-                        io.write_packet(&ok_packet(*affected, 0, status(sess, more), Some(tag)))?;
-                    }
-                }
-            }
+    let base_status = status(sess, false);
+    let result = {
+        let mut sink = MyTextSink::new(io, base_status);
+        let streamed = sess.exec_stream(&sql, &mut sink);
+        match streamed {
+            Ok(count) => sink.finish(status(sess, false)).map(|_| count),
+            Err(e) => Err(e),
         }
+    };
+    match result {
+        Ok(0) => {
+            // 空串/纯注释 → OK（affected 0）
+            io.write_packet(&ok_packet(0, 0, status(sess, false), None))?;
+        }
+        Ok(_) => {}
         Err(e) => {
+            if e.state == "58030" && e.message.starts_with("sink:") {
+                return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message));
+            }
             io.write_packet(&err_from(&e))?;
         }
     }
@@ -292,28 +494,45 @@ fn stmt_execute<T: Read + Write>(
         }
     };
     let name = stmt.name.clone();
-    match sess.exec_prepared(&name, &params) {
-        // Command：与 COM_QUERY 一致，tag 作为 OK 的 info 附带；无游标。
-        Ok(Output::Command { tag, affected }) => {
-            io.write_packet(&ok_packet(affected, 0, status(sess, false), Some(&tag)))?;
-        }
-        Ok(Output::Rows(rs)) => {
-            // 先完整编码：失败时 ERR 1235 是首个响应包，不会留下半截结果流。
-            let rows = match encode_binary_rows(&rs) {
-                Ok(rows) => rows,
-                Err(msg) => {
-                    io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
-                    return Ok(());
-                }
-            };
-            if cursor_requested {
-                stmt.open_cursor(rows);
-                write_binary_metadata(io, sess, &rs.columns, SERVER_STATUS_CURSOR_EXISTS)?;
-            } else {
-                write_binary_result_set(io, sess, &rs.columns, &rows)?;
+    if cursor_requested {
+        // Explicit server-side cursor: materialize the pageable row cache.
+        match sess.exec_prepared(&name, &params) {
+            Ok(Output::Command { tag, affected }) => {
+                io.write_packet(&ok_packet(affected, 0, status(sess, false), Some(&tag)))?;
             }
+            Ok(Output::Rows(rs)) => {
+                let rows = match encode_binary_rows(&rs) {
+                    Ok(rows) => rows,
+                    Err(msg) => {
+                        io.write_packet(&err_packet(ER_NOT_SUPPORTED_YET, "42000", &msg))?;
+                        return Ok(());
+                    }
+                };
+                if let Some(stmt) = stmts.get_mut(stmt_id) {
+                    stmt.open_cursor(rows);
+                }
+                write_binary_metadata(io, sess, &rs.columns, SERVER_STATUS_CURSOR_EXISTS)?;
+            }
+            Err(e) => io.write_packet(&err_from(&e))?,
         }
-        Err(e) => io.write_packet(&err_from(&e))?,
+        return Ok(());
+    }
+
+    // Non-cursor path streams binary rows with backpressure.
+    let base_status = status(sess, false);
+    let result = {
+        let mut sink = MyBinarySink::new(io, base_status);
+        let streamed = sess.exec_prepared_stream(&name, &params, &mut sink);
+        match streamed {
+            Ok(()) => sink.finish(status(sess, false)),
+            Err(e) => Err(e),
+        }
+    };
+    if let Err(e) = result {
+        if e.state == "58030" && e.message.starts_with("sink:") {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message));
+        }
+        io.write_packet(&err_from(&e))?;
     }
     Ok(())
 }
@@ -462,24 +681,6 @@ fn unknown_stmt<T: Read + Write>(io: &mut WireIo<T>, id: u32, cmd: &str) -> io::
     ))
 }
 
-/// binary 结果集（无游标）：column_count lenenc → ColumnDefinition41×N →
-/// EOF → binary row（0x00 + NULL bitmap + 值）×M → EOF。
-///
-/// 行已由调用方（[`encode_binary_rows`]）完整编码；编码失败发生在任何
-/// 响应帧之前，不会留下半截结果流。
-fn write_binary_result_set<T: Read + Write>(
-    io: &mut WireIo<T>,
-    sess: &dyn WireSession,
-    columns: &[ColumnMeta],
-    rows: &[Vec<u8>],
-) -> io::Result<()> {
-    write_binary_metadata(io, sess, columns, 0)?;
-    for row in rows {
-        io.write_packet(row)?;
-    }
-    io.write_packet(&eof_packet(status(sess, false)))
-}
-
 /// binary 结果集的元数据段：column_count lenenc → ColumnDefinition41×N →
 /// EOF（status 叠加 `extra`，游标 EXECUTE 用 SERVER_STATUS_CURSOR_EXISTS）。
 fn write_binary_metadata<T: Read + Write>(
@@ -495,35 +696,6 @@ fn write_binary_metadata<T: Read + Write>(
         io.write_packet(&column_def_bytes(col))?;
     }
     io.write_packet(&eof_packet(status(sess, false) | extra))
-}
-
-/// text 结果集：column_count lenenc → ColumnDefinition41×N → EOF → 行×M → EOF
-fn write_result_set<T: Read + Write>(
-    io: &mut WireIo<T>,
-    sess: &dyn WireSession,
-    rs: &RecordSet,
-    more: bool,
-) -> io::Result<()> {
-    let mut buf = Vec::with_capacity(9);
-    write_lenenc_int(&mut buf, rs.columns.len() as u64);
-    io.write_packet(&buf)?;
-    for col in &rs.columns {
-        io.write_packet(&column_def_bytes(col))?;
-    }
-    // 未宣告 CLIENT_DEPRECATE_EOF → 列定义之后先发一个 EOF
-    io.write_packet(&eof_packet(status(sess, more)))?;
-    for row in rs.text_rows() {
-        let mut buf = Vec::new();
-        for cell in row {
-            match cell {
-                Some(s) => write_lenenc_str(&mut buf, s.as_bytes()),
-                None => buf.push(NULL_CELL),
-            }
-        }
-        io.write_packet(&buf)?;
-    }
-    io.write_packet(&eof_packet(status(sess, more)))?;
-    Ok(())
 }
 
 /// 协议层自有系统变量（名称不含 @@ 前缀）。未收录的交引擎处理。

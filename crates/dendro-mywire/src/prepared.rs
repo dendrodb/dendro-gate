@@ -467,28 +467,32 @@ fn read_datetime(r: &mut Reader<'_>) -> Result<Option<i64>, ParamError> {
 /// 先完整编码再返回，调用方可在写任何响应帧之前把错误转成 ERR 1235，
 /// 避免“列定义已发出、行才失败”的半截结果流。
 pub fn encode_binary_rows(rs: &RecordSet) -> Result<Vec<Vec<u8>>, String> {
-    let n = rs.columns.len();
-    let bitmap_len = n.div_ceil(8);
-    let mut rows = Vec::with_capacity(rs.rows.len());
-    for row in &rs.rows {
-        if row.len() != n {
-            return Err(format!(
-                "row has {} values but result has {} columns",
-                row.len(),
-                n
-            ));
-        }
-        let mut b = vec![0u8; 1 + bitmap_len];
-        for (i, (v, col)) in row.iter().zip(&rs.columns).enumerate() {
-            if v.is_null() {
-                b[1 + i / 8] |= 1 << (i % 8);
-                continue;
-            }
-            encode_value(&mut b, col.ty, v)?;
-        }
-        rows.push(b);
+    rs.rows
+        .iter()
+        .map(|row| encode_binary_row(&rs.columns, row))
+        .collect()
+}
+
+/// 单行 binary 结果包（含 0x00 头、NULL bitmap 与列值），用于流式结果传输。
+pub fn encode_binary_row(columns: &[ColumnMeta], row: &[SqlValue]) -> Result<Vec<u8>, String> {
+    let n = columns.len();
+    if row.len() != n {
+        return Err(format!(
+            "row has {} values but result has {} columns",
+            row.len(),
+            n
+        ));
     }
-    Ok(rows)
+    let bitmap_len = n.div_ceil(8);
+    let mut b = vec![0u8; 1 + bitmap_len];
+    for (i, (v, col)) in row.iter().zip(columns).enumerate() {
+        if v.is_null() {
+            b[1 + i / 8] |= 1 << (i % 8);
+            continue;
+        }
+        encode_value(&mut b, col.ty, v)?;
+    }
+    Ok(b)
 }
 
 fn encode_value(b: &mut Vec<u8>, ty: ColType, v: &SqlValue) -> Result<(), String> {
