@@ -15,5 +15,3 @@ dendro-ir = { workspace = true }
 dendro-parse = { workspace = true }
 dendro-pgwire = { path = "../dendro-pgwire" }
 dendro-mywire = { path = "../dendro-mywire" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
