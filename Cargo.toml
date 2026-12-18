@@ -36,5 +36,5 @@ edition = "2021"
 license = "Apache-2.0"
 
 [workspace.dependencies]
-dendro-ir = { git = "https://github.com/dendrodb/dendro-ir.git", rev = "12ea8f8ddb96fa3a2730bded507ea8289b76194e" }
-dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "ee2d9bec5d04b75313e23fa96fb517046e6ae3cd" }
+dendro-ir = { git = "https://github.com/dendrodb/dendro-ir.git", rev = "fbe49eaca7cfbcf69b6b697fdce8c2a284a46d1a" }
+dendro-parse = { git = "https://github.com/dendrodb/dendro-parse.git", rev = "e85794c677cc42ebc15ca594460d09ec0620a3d0" }
